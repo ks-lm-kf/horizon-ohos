@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Horizon - Minecraft: Java Edition 26.3"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Horizon 启动器与游戏客户端"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Horizon"
+    },
+    {
+      "name": "shortcut_play",
+      "value": "开始游戏"
+    },
+    {
+      "name": "shortcut_worlds",
+      "value": "世界与服务器"
+    },
+    {
+      "name": "shortcut_mods",
+      "value": "模组与资源包"
+    }
+  ]
+}

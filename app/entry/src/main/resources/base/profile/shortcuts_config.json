@@ -1,0 +1,49 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "horizon_play",
+      "label": "$string:shortcut_play",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "com.horizon.ohos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "autoStart": "true"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "horizon_worlds",
+      "label": "$string:shortcut_worlds",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "com.horizon.ohos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "initialTab": "worlds"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "horizon_mods",
+      "label": "$string:shortcut_mods",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "com.horizon.ohos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "initialTab": "packs"
+          }
+        }
+      ]
+    }
+  ]
+}

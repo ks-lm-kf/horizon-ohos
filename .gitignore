@@ -33,6 +33,9 @@ docs/*.png
 docs/*.json
 dist/
 
+__pycache__/
+*.pyc
+
 # Downloaded/proprietary copyrighted Minecraft resources (never commit)
-resources_26_3/
-resources/
+/resources_26_3/
+/resources/
