@@ -1,0 +1,99 @@
+name: Build Hosted Wasm Mods for Horizon OHOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch_limit:
+        description: Max number of Rust mods to compile in this run
+        required: false
+        default: "60"
+      kind:
+        description: Registry kind filter (all, mod, native-mod)
+        required: false
+        default: "all"
+  schedule:
+    - cron: "0 4 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  build-wasm-index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout horizon-ohos
+        uses: actions/checkout@v4
+
+      - name: Read pinned upstream commit
+        id: pin
+        run: |
+          COMMIT=$(tr -d '\r\n' < port/UPSTREAM_COMMIT)
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout upstream horizon at pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ steps.pin.outputs.commit }}
+          path: upstream/horizon
+
+      - name: Apply OHOS patches
+        run: |
+          git -C upstream/horizon apply "$GITHUB_WORKSPACE/port/patches/upstream-horizon.patch"
+          rm -rf upstream/horizon/crates/horizon-ohos upstream/horizon/third_party/winit
+          cp -r port/crates/horizon-ohos upstream/horizon/crates/horizon-ohos
+          cp -r port/third_party/winit upstream/horizon/third_party/winit
+
+      - name: Install Rust 1.99.1 with wasm32 and rust-src
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rust-src --target wasm32-unknown-unknown
+          rustup default 1.99.1
+
+      - name: Cache cargo-horizon-mod and warm wasm build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            upstream/horizon/target/release/cargo-horizon-mod
+            upstream/horizon/target/ohos-wasm-builds/_active/target
+          key: ohos-wasm-${{ runner.os }}-${{ steps.pin.outputs.commit }}-v1
+          restore-keys: |
+            ohos-wasm-${{ runner.os }}-
+
+      - name: Build cargo-horizon-mod
+        run: |
+          if [ ! -x upstream/horizon/target/release/cargo-horizon-mod ]; then
+            cargo build --manifest-path upstream/horizon/Cargo.toml --release -p cargo-horizon-mod
+          fi
+
+      - name: Ensure wasm-mods-v1 release and fetch previous index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          if ! gh release view wasm-mods-v1 >/dev/null 2>&1; then
+            gh release create wasm-mods-v1 --title "Horizon OHOS Hosted Wasm Mods (v1)" --notes "Automated ABI-matched Pulley64 wasm mods built from Horizon registry."
+          fi
+          gh release download wasm-mods-v1 --pattern ohos-wasm-index.json --dir dist --clobber || true
+
+      - name: Compile batch of compatible registry mods to Wasm .hmod
+        run: |
+          python3 tools/build_ohos_wasm_registry.py \
+            --upstream upstream/horizon \
+            --tool upstream/horizon/target/release/cargo-horizon-mod \
+            --out-dir dist \
+            --release-base "https://github.com/${{ github.repository }}/releases/download/wasm-mods-v1" \
+            --prev-index dist/ohos-wasm-index.json \
+            --batch-limit "${{ github.event.inputs.batch_limit || '60' }}" \
+            --kind "${{ github.event.inputs.kind || 'all' }}"
+
+      - name: Upload compiled .hmod files and ohos-wasm-index.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload wasm-mods-v1 dist/ohos-wasm-index.json --clobber
+          if ls dist/*.hmod >/dev/null 2>&1; then
+            gh release upload wasm-mods-v1 dist/*.hmod --clobber
+          fi

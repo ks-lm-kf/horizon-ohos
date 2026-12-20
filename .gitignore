@@ -1,0 +1,38 @@
+# Signing certificates, profiles, keystores, and local build secrets
+*.p12
+*.cer
+*.p7b
+*.csr
+*.jks
+*.keystore
+*.local.*
+local_secrets/
+app/signing/
+app/build-profile.json5
+app/entry/src/main/resources/rawfile/msa_client_id.local.txt
+app/entry/src/main/resources/rawfile/horizon-wasm-std.wasm
+
+# Prebuilt native libraries and local SDK / upstream checkout
+app/entry/libs/
+upstream/
+ndk/
+probe/
+
+# Build outputs, caches, screenshots, and logs
+app/**/build/
+app/.hvigor/
+app/node_modules/
+app/oh_modules/
+app/local.properties
+app/.cxx/
+*.log
+*.err
+build_probe.*
+docs/*.jpeg
+docs/*.png
+docs/*.json
+dist/
+
+# Downloaded/proprietary copyrighted Minecraft resources (never commit)
+resources_26_3/
+resources/
