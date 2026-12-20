@@ -238,52 +238,89 @@ async function httpGetBytes(url: string, maxLimit: number): Promise<ArrayBuffer>
   }
 }
 
-async function fetchHostedWasmMap(indexUrl: string): Promise<Map<string, HostedWasmEntry>> {
-  const map = new Map<string, HostedWasmEntry>();
-  const clean = indexUrl.trim();
-  if (clean.length === 0 || (!clean.startsWith('https://') && !clean.startsWith('http://'))) {
-    return map;
-  }
-  try {
+async function httpGetStringOnce(url: string): Promise<string> {
+  return new Promise<string>((resolve, reject): void => {
     const req = http.createHttp();
-    const text = await new Promise<string>((resolve, reject): void => {
-      req.request(
-        clean,
-        {
-          method: http.RequestMethod.GET,
-          header: { 'User-Agent': USER_AGENT },
-          expectDataType: http.HttpDataType.STRING,
-          connectTimeout: 10000,
-          readTimeout: 20000,
-          maxLimit: 4 * 1024 * 1024
-        },
-        (err, data): void => {
-          req.destroy();
-          if (err) {
-            reject(new Error(JSON.stringify(err)));
-            return;
-          }
-          if (data.responseCode !== 200 || typeof data.result !== 'string') {
-            reject(new Error(`HTTP ${data.responseCode}`));
-            return;
-          }
-          resolve(data.result);
+    req.request(
+      url,
+      {
+        method: http.RequestMethod.GET,
+        header: { 'User-Agent': USER_AGENT },
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 30000,
+        readTimeout: 60000,
+        maxLimit: 4 * 1024 * 1024
+      },
+      (err, data): void => {
+        req.destroy();
+        if (err) {
+          reject(new Error(formatHttpError(err as Object)));
+          return;
         }
-      );
-    });
-    const parsed = JSON.parse(text) as HostedWasmIndexJson;
-    if (parsed.entries) {
-      const keys = Object.keys(parsed.entries);
-      for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
-        map.set(k, parsed.entries[k]);
+        if (data.responseCode !== 200 || typeof data.result !== 'string') {
+          reject(new Error(`HTTP ${data.responseCode}`));
+          return;
+        }
+        resolve(data.result);
       }
+    );
+  });
+}
+
+function parseHostedWasmJson(text: string): Map<string, HostedWasmEntry> {
+  const map = new Map<string, HostedWasmEntry>();
+  const parsed = JSON.parse(text) as HostedWasmIndexJson;
+  if (parsed.entries) {
+    const keys = Object.keys(parsed.entries);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      map.set(k, parsed.entries[k]);
     }
-    hilog.info(DOMAIN, TAG, 'Loaded hosted Wasm index: %{public}d entries', map.size);
-  } catch (err) {
-    hilog.warn(DOMAIN, TAG, 'Hosted Wasm index unavailable (fallback classification): %{public}s', JSON.stringify(err));
   }
   return map;
+}
+
+async function fetchHostedWasmMap(filesDir: string, indexUrl: string): Promise<Map<string, HostedWasmEntry>> {
+  const clean = indexUrl.trim();
+  const cachePath = `${filesDir}/horizon/ohos-wasm-index.json`;
+  if (clean.length > 0 && (clean.startsWith('https://') || clean.startsWith('http://'))) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const text = await httpGetStringOnce(clean);
+        const map = parseHostedWasmJson(text);
+        if (map.size > 0) {
+          try {
+            ensureDir(`${filesDir}/horizon`);
+            const f = fs.openSync(cachePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+            fs.writeSync(f.fd, text);
+            fs.closeSync(f);
+          } catch (_writeErr) {
+            // Keep in-memory index even if cache write fails.
+          }
+          hilog.info(DOMAIN, TAG, 'Loaded hosted Wasm index (live): %{public}d entries', map.size);
+          return map;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : JSON.stringify(err);
+        hilog.warn(DOMAIN, TAG, 'Hosted Wasm index fetch attempt %{public}d failed: %{public}s', attempt + 1, msg);
+      }
+    }
+  }
+  try {
+    if (fs.accessSync(cachePath)) {
+      const cached = fs.readTextSync(cachePath);
+      const map = parseHostedWasmJson(cached);
+      if (map.size > 0) {
+        hilog.info(DOMAIN, TAG, 'Loaded hosted Wasm index (cache): %{public}d entries', map.size);
+        return map;
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : JSON.stringify(err);
+    hilog.warn(DOMAIN, TAG, 'Hosted Wasm index cache read failed: %{public}s', msg);
+  }
+  hilog.warn(DOMAIN, TAG, 'Hosted Wasm index unavailable (fallback classification)');
+  return new Map<string, HostedWasmEntry>();
 }
 
 function parseProjects(indexText: string, hosted: Map<string, HostedWasmEntry>): Array<RegistryProject> {
@@ -494,7 +531,7 @@ export class HorizonRegistryService {
       try {
         if (fs.accessSync(cachePath) && HorizonRegistryService.readVerifiedMeta(filesDir).verified) {
           const cached = fs.readTextSync(cachePath);
-          const hosted = await fetchHostedWasmMap(hostedUrl);
+          const hosted = await fetchHostedWasmMap(filesDir, hostedUrl);
           const projects = parseProjects(cached, hosted);
           if (projects.length > 0) {
             memoryCache = projects;
@@ -526,7 +563,7 @@ export class HorizonRegistryService {
         } catch (err) {
           throw new Error(`READ_CACHE_FAILED: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const hosted = await fetchHostedWasmMap(hostedUrl);
+        const hosted = await fetchHostedWasmMap(filesDir, hostedUrl);
         const projects = parseProjects(indexText, hosted);
         memoryCache = projects;
         return projects;

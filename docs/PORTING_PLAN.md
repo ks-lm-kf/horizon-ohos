@@ -307,20 +307,22 @@ D:\horizon-ohos\
     - 已创建并推送公开仓库 `https://github.com/ks-lm-kf/horizon-ohos`（`LGPL-3.0-or-later`，采用 `port/UPSTREAM_COMMIT` + `port/patches/upstream-horizon.patch` + `port/crates/horizon-ohos` + `port/third_party/winit`；已校验排除全部证书、密钥、`app/build-profile.json5`、`rawfile/msa_client_id.local.txt`、`rawfile/horizon-wasm-std.wasm`、`app/entry/libs/` 与 `upstream/`）。
     - 设置页按要求移除 `Azure 应用 (Client) ID` 输入框与 `保存` 按钮，改为只读构建期注入，并保留多账号快速切换与添加其他微软账号入口（真机截图 `v4_settings.jpeg`；先前 `media_1797777259875_3daf241b.jpg` 已确认 OAuth/Xbox/XSTS 全链路打通，仅 Mojang `login_with_xbox` 返回 HTTP 403 等待审核）。
     - 官方仓库默认读取 `https://github.com/ks-lm-kf/horizon-ohos/releases/download/wasm-mods-v1/ohos-wasm-index.json`（设置页支持自定义修改与恢复默认），卡片按三色标识状态：绿色（可用）、黄色（待编译）、红色（暂不支持）；原「原生(桌面)」标签改为「源码模组」（真机截图 `v4_store2.jpeg`）。
-    - 已上线 `.github/workflows/build-wasm-mods.yml` 与 `tools/build_ohos_wasm_registry.py`，在 GitHub Actions（`ubuntu-latest`）自动编译纯 `mod_api` 模组并发布至 Release `wasm-mods-v1`。首批运行 `50639221675`（`batch_limit=40`）全步骤成功（耗时 13m20s，编译 6m51s）：`30 / 40` 个 Rust 模组编译成功（`26` 个 `native-mod` + `4` 个 `mod`，含 `appleskin_plus`、`ambientsounds`、`artifacts`、`armorstatues`、`autologin`、`auto_fishing` 等）；`ohos-wasm-index.json` 统计 `ready: 69`、`unsupported: 7`（均为 `[[native.mixin]]`）、`needs_build: 298`（其中 `10` 个为 API 漂移/资源校验失败，`288` 个待后续批次）。已补修增量跳过已失败条目、剥离 `[native.*]` / `[wasm.*]` 嵌套节并改进首行 `error[` 诊断摘要。
+    - 已上线 `.github/workflows/build-wasm-mods.yml` 与 `tools/build_ohos_wasm_registry.py`，在 GitHub Actions（`ubuntu-latest`）自动编译纯 `mod_api` 模组并发布至 Release `wasm-mods-v1`。三轮批次（`50639221675` / `50641054178` / `50643084036`）全部成功，`374` 个官方项目已全量扫描完成（`queued: 0`）：`ready: 233`（含 **`156` 个预编译 `hosted_wasm` `.hmod`**：`129` 个 `native-mod` + `27` 个 `mod`，以及 `47` 个纯内容 `mod`、`17` 个 `shader`、`4` 个 `shaderpack`、`6` 个 `resourcepack`、`3` 个 `datapack`）、`unsupported: 57`（`[[native.mixin]]` 等）、`needs_build: 84`（`80` 个 `native-mod` + `4` 个 `mod`，为 API 漂移或资源校验失败）。
   - **桌面端启动器功能补齐（纯 ArkTS 编译验证通过，待实机回归）**：
     - **GitHub Release 直连来源（[GitHubModsService.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/GitHubModsService.ets)）**：在「模组 -> 浏览」新增 `GitHub Release` 入口，支持输入 `owner/repo` 或 Release 链接解析 `.hmod` / `.hshader` / `.zip` 附件，限制 `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com` 域名白名单，输出 SHA-256 前缀并原子落盘启用（提示第三方未经官方审核）。
     - **CurseForge 可选来源（[CurseForgeService.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/CurseForgeService.ets)）**：在「设置」新增可选 `CurseForge API Key` 输入卡（仅保存在本机沙盒 `curseforge_api_key.txt`，源码零硬编码），在「浏览」支持检索与下载资源包 / 光影 / 数据包（`edge.forgecdn.net` / `mediafilez.forgecdn.net` 白名单）。
     - **实例导出（[GameDataStore.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/GameDataStore.ets)）**：在「开始 -> 管理实例」新增「导出当前实例 (.zip)」，收集 `options.txt`、`horizon-graphics.txt`、`horizon-mods.txt`、`horizon.txt`、`horizon-touch.json`、`servers.dat`、`mobile_preset.txt` 以及 `horizon-mods/`、`resourcepacks/`、`shaderpacks/`、`saves/`（自动排除 `.horizon-cache`、`backups`、`logs`、`crash-reports`、`session.lock`、`*.part`、`msa_*` 与 `curseforge_api_key*`），写入 `instance.json` 后压缩并调用 `DocumentViewPicker.save()`（取消则保留在 `horizon/exports/`）。
     - **启动器外观主题切换**：新增 `Horizon 暗紫`、`OLED 纯黑`、`Nord 冰蓝`、`Forest 苔绿` 4 套主题（后两者参考上游 `launcher/src/themes.rs`），`Index.ets` 已全量改为响应式主题方法读取并持久化至 `theme.txt`。
-    - **构建验证**：`hvigorw assembleHap --no-daemon` 通过，ArkTS 0 错误、0 警告（实机未连接，待次日验证）。
-- **明日待实机验证清单**：
-  - GitHub 托管 `wasm-mods-v1` 索引拉取与绿色「可用·Wasm」模组一键下载即跑（无重签 HAP）。
-  - `浏览 -> GitHub Release` 输入真实仓库解析并安装附件（含 `.hmod` 自动探测清单 `id`）。
-  - `设置 -> CurseForge API Key` 填写自备 Key 后检索安装资源包/光影/数据包。
-  - `开始 -> 管理 -> 导出当前实例 (.zip)` 经 `DocumentViewPicker.save()` 导出并解压核验不含缓存与凭据。
-  - `设置 -> 启动器外观主题` 切换 4 套主题，确认全页面即时刷新且重启后保持。
-  - 真实 `.mrpack` 整合包端到端导入实例；以及待 Mojang 审核通过后复测正版账号 `login_with_xbox` 与官方下载。
+    - **构建验证**：`hvigorw assembleHap --no-daemon` 通过，ArkTS 0 错误、0 警告。
+  - **无线实机验证（`10.141.14.217:44149`，Mate 80 Pro Max）**：
+    - 无线覆盖安装保留既有 `26.3` 资源、`2` 个世界存档与 `zoom-ohos.hmod`。
+    - 实测发现 `fetchHostedWasmMap` 原 `connectTimeout: 10000` 在直连 GitHub 握手慢时触发 `CURLcode 28 / errCode 2300028`（`10002.790 ms`）并静默回退为空表（且 `JSON.stringify(Error)` 输出 `{}`）。已修复 [HorizonRegistryService.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/HorizonRegistryService.ets) 为 `connectTimeout: 30000`、`readTimeout: 60000`、自动重试 1 次、真实错误消息日志及持久化缓存 `horizon/ohos-wasm-index.json`。
+    - 复测日志确认 `Loaded hosted Wasm index (live): 374 entries`（实际握手 `15325.607 ms`、总耗时 `19258.798 ms`、`HTTP 200`、`182,651` 字节）；「源码模组」已准确亮出绿色 `可用·Wasm` + `安装`（`Bridging Mod`、`Dynamic FPS`、`AppleSkin (Horizon)`、`Artifacts`、`Living Camera`、`I'm Fast`、`First Person Body`、`ukus_armor_hud` 等）与红色 `暂不支持`（`Minimap`、`Freecam+`、`Do a Barrel Roll`、`Universal Viewer`、`Spider-Man` 等），截图 `v5_green_wasm.jpeg`。
+    - 设置页与实例管理核验通过：Microsoft 正版账号卡片保持只读无输入框无保存按钮；`CurseForge API Key（可选）`、4 套主题即时切换（`v5_nord.jpeg`）、`浏览` 四来源按钮与 `导出当前实例 (.zip)` 均正常显示。
+- **剩余待实机手测项**：
+  - 点击绿色 `可用·Wasm` 模组一键下载校验并进世界试跑（如 `AppleSkin (Horizon)` / `Bridging Mod` / `Living Camera`）。
+  - `浏览 -> GitHub Release` 解析安装、可选 CurseForge 自备 Key 检索、导出当前实例 `.zip` 保存校验、真实 `.mrpack` 导入。
+  - 待 Mojang 审核通过 Client ID 后复测正版账号 `login_with_xbox` 与官方下载。
 - **仍需外部条件或后续迭代的真实缺口**：
   - 用户 Azure Client ID 尚待 Mojang 审核通过，审核后方可验证 `login_with_xbox` 返回 200 获取正版档案与进服。
   - 含 `[[native.mixin]]` 与 Java `.jar` `.class` 字节码暂按要求搁置。
