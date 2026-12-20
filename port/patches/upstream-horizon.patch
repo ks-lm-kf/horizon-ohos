@@ -1,3 +1,63 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b1f1751..4e25c8f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3240,6 +3240,37 @@ dependencies = [
+  "log",
+ ]
+ 
++[[package]]
++name = "horizon-ohos"
++version = "0.1.0"
++dependencies = [
++ "getrandom 0.3.4",
++ "horizon-addresses",
++ "horizon-antidupe",
++ "horizon-chat-filter",
++ "horizon-chunk-native",
++ "horizon-client",
++ "horizon-client-render",
++ "horizon-engine-slots",
++ "horizon-friends",
++ "horizon-guest-stack",
++ "horizon-mod-api",
++ "horizon-mod-package",
++ "horizon-mod-render",
++ "horizon-mod-wasm",
++ "horizon-platform",
++ "horizon-port-pack",
++ "horizon-release-sign",
++ "horizon-theme",
++ "log",
++ "serde_json",
++ "sha1 0.10.7",
++ "sha2 0.10.9",
++ "ureq",
++ "winit",
++ "zip",
++]
++
+ [[package]]
+ name = "horizon-optifine"
+ version = "0.1.0"
+@@ -7445,6 +7476,8 @@ dependencies = [
+  "once_cell",
+  "rustls",
+  "rustls-pki-types",
++ "serde",
++ "serde_json",
+  "socks",
+  "url",
+  "webpki-roots 0.26.11",
+@@ -8608,8 +8641,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+ [[package]]
+ name = "winit"
+ version = "0.30.13"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
+ dependencies = [
+  "ahash",
+  "android-activity",
 diff --git a/Cargo.toml b/Cargo.toml
 index 9493fdd..15b290a 100644
 --- a/Cargo.toml
@@ -428,7 +488,7 @@ index 65c3ddd..4783edd 100644
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index e3cc1d4..20ffac6 100644
+index e3cc1d4..dcbb007 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1707,6 +1707,11 @@ struct Game<'a> {
@@ -491,7 +551,7 @@ index e3cc1d4..20ffac6 100644
          // A mod hiding the reload overlay drew over this frame in
          // `reload_overlay`; its vertices ride on top of the HUD and screen.
          if let Some(mut draw) = self.reload_overlay_draw.take() {
-@@ -9799,7 +9836,248 @@ impl Game<'_> {
+@@ -9799,7 +9836,292 @@ impl Game<'_> {
      /// shortcut, a special case) never reaches a controller. If a player could want it on one, give
      /// it a handler both can call and a `gamepad::Route` (screenshot and fullscreen do this). A
      /// screen's own raw keys, text and mods' key hooks stay raw on purpose.
@@ -548,8 +608,17 @@ index e3cc1d4..20ffac6 100644
 +                && let Some(p) = self.touch_controls.aim.or(tap_point)
 +            {
 +                self.touch_tap_aim = Some(p);
++                self.tick_hit.set(None);
++                self.tick_mob = None;
 +            }
-+            if is_use {
++            let do_use = if off_center && !is_use {
++                // Bedrock classic touch: short tap interacts/places/uses on blocks
++                // and attacks when tapping a pickable entity; long press mines (or holds use).
++                self.pick_entity_hit().is_none()
++            } else {
++                is_use
++            };
++            if do_use {
 +                self.use_clicks.press();
 +            } else {
 +                self.attack_clicks.press();
@@ -602,6 +671,41 @@ index e3cc1d4..20ffac6 100644
 +        self.touch_controls.vertical_movement = flying;
 +        self.touch_controls.mounted = self.riding.is_some();
 +        self.touch_controls.sneaking = self.input_holds("key.sneak");
++        let (proj_xhair, tap_use_item, hold_use) = {
++            let held_ref = self.held();
++            let p = held_ref.is_some_and(|s| {
++                horizon_client_render::touch::aim::projectile_crosshair(&s.item)
++            });
++            let t = held_ref.is_some_and(|s| {
++                horizon_client_render::touch::aim::item_uses_on_tap(&s.item)
++            });
++            let h = held_ref.is_some_and(|s| {
++                use horizon_core::use_animation::UseAnimation;
++                matches!(
++                    self.item_use_animation(s),
++                    UseAnimation::Eat
++                        | UseAnimation::Drink
++                        | UseAnimation::Block
++                        | UseAnimation::Bow
++                        | UseAnimation::Trident
++                        | UseAnimation::Crossbow
++                        | UseAnimation::Spyglass
++                        | UseAnimation::TootHorn
++                        | UseAnimation::Brush
++                )
++            });
++            (p, t, h)
++        };
++        self.touch_controls.projectile_crosshair = proj_xhair;
++        self.touch_controls.hold_uses_item = hold_use;
++        let ctx_use = if !self.touch_controls.crosshair()
++            && self.touch_controls.settings.contextual_interact
++        {
++            hold_use || tap_use_item || self.pick().is_some() || self.pick_entity_hit().is_some()
++        } else {
++            false
++        };
++        self.touch_controls.context_use = ctx_use;
 +        let state = self.touch_controls.poll_state();
 +        if self.touch_tap_aim.is_some()
 +            && let Some(p) = self.touch_controls.aim
@@ -740,7 +844,7 @@ index e3cc1d4..20ffac6 100644
          let pressed = match &event {
              WindowEvent::KeyboardInput { event, .. } => {
                  event.state == ElementState::Pressed && !event.repeat
-@@ -9816,6 +10094,8 @@ impl Game<'_> {
+@@ -9816,6 +10138,8 @@ impl Game<'_> {
              self.physical_buttons.clear();
              self.raw_physical_buttons.clear();
              self.drag_button = None;
@@ -749,7 +853,7 @@ index e3cc1d4..20ffac6 100644
          }
          if let WindowEvent::ModifiersChanged(m) = &event {
              self.update_modifiers(m.state());
-@@ -11975,6 +12255,16 @@ impl<'a> Game<'a> {
+@@ -11975,6 +12299,16 @@ impl<'a> Game<'a> {
              touch_settings: horizon_client_render::touch::Settings::load(
                  &Self::touch_settings_path(),
              ),
@@ -1106,6 +1210,20 @@ index f5fda54..dd95e07 100644
  fn link_file(
      target: &Path,
      at: &Path,
+diff --git a/crates/horizon-client/src/mod_content/root_lifetime.rs b/crates/horizon-client/src/mod_content/root_lifetime.rs
+index 3d728a3..5571c28 100644
+--- a/crates/horizon-client/src/mod_content/root_lifetime.rs
++++ b/crates/horizon-client/src/mod_content/root_lifetime.rs
+@@ -205,6 +205,9 @@ impl Drop for StagingRoot {
+ 
+ /// How many unretained roots besides the current one outlive a prune: enough to switch
+ /// back to the previous mod sets, few enough that repeated starts don't fill the drive.
++#[cfg(target_env = "ohos")]
++const MAX_RECENT_ROOTS: usize = 0;
++#[cfg(not(target_env = "ohos"))]
+ const MAX_RECENT_ROOTS: usize = 2;
+ /// How long after its last build or use the cap leaves a root alone.
+ const CAP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 diff --git a/crates/horizon-hdr/Cargo.toml b/crates/horizon-hdr/Cargo.toml
 index da2e9b7..b1ae671 100644
 --- a/crates/horizon-hdr/Cargo.toml
