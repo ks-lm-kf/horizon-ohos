@@ -20,9 +20,10 @@ Minecraft: Java Edition 26.3 开源 Rust 重写项目 [Horizon](https://github.c
 - Vulkan 渲染、OHAudio 音频、原生系统输入法（支持中文拼音与聊天栏键盘避让）。
 - 手机 / 平板 / 2in1 响应式布局，默认简体中文。
 - 微软正版 OAuth 设备码登录、Xbox Live / XSTS 校验与 `AssetStoreKit` 多账号保存切换。
-- 多实例隔离、`servers.dat` 无压缩大端 NBT 读写、世界备份/复制/删除与数据包管理。
+- 多实例隔离、实例导出（`.zip`）、`servers.dat` 无压缩大端 NBT 读写、世界备份/复制/删除与数据包管理。
 - `horizon-friends` 邀请码联机（STUN / IPv6 / 可选 `horizon-relay`，免系统 VPN）。
-- Horizon 官方仓库 Ed25519 签名链校验、Modrinth 搜索与 SHA-512 校验下载。
+- Horizon 官方仓库 Ed25519 签名链校验、Modrinth 搜索（SHA-512 校验）、GitHub Release 直连安装（域名白名单 + SHA-256 输出）与可选 CurseForge 源（自备 API Key，支持资源包/光影/数据包）。
+- 内置 4 套启动器外观主题（Horizon 暗紫 / OLED 纯黑 / Nord 冰蓝 / Forest 苔绿）。
 - 内置 Wasmtime `Pulley64` 零 JIT 解释器加载 `mod.wasm` `.hmod`；内置纯 Rust `horizon-port-pack` 提取 Java `.jar` 资源、配方与语言文件。
 
 ## 模组兼容说明

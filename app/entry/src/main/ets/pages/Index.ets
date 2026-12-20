@@ -21,6 +21,8 @@ import {
 import { ModBrowserService, ModrinthHit } from '../services/ModBrowserService';
 import { ServerEntry, ServersDatStore } from '../services/ServersDatStore';
 import { HorizonRegistryService, RegistryProject, RegistryVerifiedMeta } from '../services/HorizonRegistryService';
+import { GitHubModsService, GitHubReleaseAsset } from '../services/GitHubModsService';
+import { CurseForgeHit, CurseForgeService } from '../services/CurseForgeService';
 
 const IME_DOMAIN = 0x1234;
 const IME_TAG = 'HorizonIME';
@@ -28,13 +30,69 @@ const KEY_ENTER = 15;
 const KEY_BACKSPACE = 16;
 
 // Horizon signature palette (aligned with upstream packaging/icons/horizon.svg)
-const C_BG = '#12141A';
-const C_SIDEBAR = '#0E1015';
-const C_CARD = '#1A1D26';
-const C_CARD_ALT = '#222633';
-const C_BORDER = '#2B3040';
-const C_ACCENT = '#9A86FF';
-const C_ACCENT_BTN = '#7C6EF6';
+interface ThemePalette {
+  bg: string;
+  sidebar: string;
+  card: string;
+  cardAlt: string;
+  border: string;
+  accent: string;
+  accentBtn: string;
+}
+
+const THEME_HORIZON: ThemePalette = {
+  bg: '#12141A',
+  sidebar: '#0E1015',
+  card: '#1A1D26',
+  cardAlt: '#222633',
+  border: '#2B3040',
+  accent: '#9A86FF',
+  accentBtn: '#7C6EF6'
+};
+
+const THEME_OLED: ThemePalette = {
+  bg: '#000000',
+  sidebar: '#050608',
+  card: '#0E1014',
+  cardAlt: '#161922',
+  border: '#232734',
+  accent: '#9A86FF',
+  accentBtn: '#7C6EF6'
+};
+
+// Inspired by upstream launcher/src/themes.rs NORD_DARK and OVERWORLD_DARK
+const THEME_NORD: ThemePalette = {
+  bg: '#2E3440',
+  sidebar: '#292E39',
+  card: '#3B4252',
+  cardAlt: '#434C5E',
+  border: '#4C566A',
+  accent: '#88C0D0',
+  accentBtn: '#5E81AC'
+};
+
+const THEME_FOREST: ThemePalette = {
+  bg: '#070C1C',
+  sidebar: '#050916',
+  card: '#101A2E',
+  cardAlt: '#18243C',
+  border: '#253B38',
+  accent: '#9FDC6E',
+  accentBtn: '#4A9130'
+};
+
+function themePalette(id: string): ThemePalette {
+  if (id === 'oled') {
+    return THEME_OLED;
+  }
+  if (id === 'nord') {
+    return THEME_NORD;
+  }
+  if (id === 'forest') {
+    return THEME_FOREST;
+  }
+  return THEME_HORIZON;
+}
 const C_TEXT = '#ECEDF3';
 const C_MUTED = '#8E93A6';
 const C_OK = '#4ADE80';
@@ -200,6 +258,23 @@ struct Index {
   @State wasmBuilderUrlInput: string = '';
   @State hostedIndexUrlInput: string = '';
   @State cacheSizeBytes: number = 0;
+  @State themeId: string = 'horizon';
+  @State instanceExporting: boolean = false;
+
+  // GitHub direct release mods state
+  @State ghRepoInput: string = '';
+  @State ghAssets: Array<GitHubReleaseAsset> = [];
+  @State ghLoading: boolean = false;
+  @State ghError: string = '';
+  @State ghInstallingName: string = '';
+
+  // CurseForge (user-supplied API key) state
+  @State cfApiKeyInput: string = '';
+  @State cfKind: 'resourcepack' | 'shader' | 'datapack' = 'resourcepack';
+  @State cfHits: Array<CurseForgeHit> = [];
+  @State cfLoading: boolean = false;
+  @State cfError: string = '';
+  @State cfInstallingId: number = 0;
 
   private pollTimerId: number = -1;
   private imeTimerId: number = -1;
@@ -214,6 +289,39 @@ struct Index {
 
   private t(zh: string, en: string): string {
     return this.lang === 'en' ? en : zh;
+  }
+
+  private cBg(): string {
+    return themePalette(this.themeId).bg;
+  }
+
+  private cSidebar(): string {
+    return themePalette(this.themeId).sidebar;
+  }
+
+  private cCard(): string {
+    return themePalette(this.themeId).card;
+  }
+
+  private cCardAlt(): string {
+    return themePalette(this.themeId).cardAlt;
+  }
+
+  private cBorder(): string {
+    return themePalette(this.themeId).border;
+  }
+
+  private cAccent(): string {
+    return themePalette(this.themeId).accent;
+  }
+
+  private cAccentBtn(): string {
+    return themePalette(this.themeId).accentBtn;
+  }
+
+  private selectTheme(id: string): void {
+    this.themeId = id;
+    GameDataStore.writeTheme(this.filesDir, id);
   }
 
   private isWideLayout(): boolean {
@@ -527,6 +635,8 @@ struct Index {
     this.filesDir = dir;
     const autoStart: boolean = AppStorage.get<boolean>('horizonAutoStart') ?? false;
     this.lang = GameDataStore.readLauncherLang(dir);
+    this.themeId = GameDataStore.readTheme(dir);
+    this.cfApiKeyInput = GameDataStore.readCurseForgeKey(dir);
     GameDataStore.ensureDefaultGameLang(dir);
     const initialTab: string = AppStorage.get<string>('horizonInitialTab') ?? '';
     if (initialTab === 'worlds' || initialTab === 'packs' || initialTab === 'logs' || initialTab === 'settings') {
@@ -910,6 +1020,110 @@ struct Index {
         this.refreshLocalData();
       }
     );
+  }
+
+  private async exportActiveInstance(): Promise<void> {
+    if (this.instanceExporting) {
+      return;
+    }
+    this.instanceExporting = true;
+    try {
+      const zipPath = await GameDataStore.exportActiveInstanceZip(this.filesDir);
+      const fileName = zipPath.substring(zipPath.lastIndexOf('/') + 1);
+      try {
+        const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        const docPicker = new picker.DocumentViewPicker(ctx);
+        const opts = new picker.DocumentSaveOptions();
+        opts.newFileNames = [fileName];
+        opts.fileSuffixChoices = ['.zip'];
+        const uris: Array<string> = await docPicker.save(opts);
+        if (uris.length > 0 && GameDataStore.copyFilePathToUri(zipPath, uris[0])) {
+          this.toast(this.t(`已导出实例：${fileName}`, `Exported: ${fileName}`));
+          return;
+        }
+      } catch (_saveErr) {
+        // Fallback: keep archive in internal exports directory.
+      }
+      this.toast(this.t(`已保存至 horizon/exports/${fileName}`, `Saved to horizon/exports/${fileName}`));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.toast(`${this.t('导出实例失败', 'Export failed')}: ${msg}`);
+    } finally {
+      this.instanceExporting = false;
+    }
+  }
+
+  private async runGitHubLookup(): Promise<void> {
+    if (this.ghLoading) {
+      return;
+    }
+    this.ghLoading = true;
+    this.ghError = '';
+    try {
+      this.ghAssets = await GitHubModsService.listReleaseAssets(this.ghRepoInput);
+      if (this.ghAssets.length === 0) {
+        this.ghError = this.t('最新 Release 中未找到 .hmod / .hshader / .zip 附件。', 'No .hmod / .hshader / .zip assets found in latest release.');
+      }
+    } catch (err) {
+      this.ghError = err instanceof Error ? err.message : String(err);
+      this.ghAssets = [];
+    } finally {
+      this.ghLoading = false;
+    }
+  }
+
+  private async installGitHubAsset(asset: GitHubReleaseAsset): Promise<void> {
+    if (this.ghInstallingName.length > 0) {
+      return;
+    }
+    this.ghInstallingName = asset.name;
+    try {
+      const res = await GitHubModsService.installAsset(this.filesDir, asset);
+      this.refreshLocalData();
+      this.toast(this.t(`已安装：${res}`, `Installed: ${res}`));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.toast(`${this.t('安装失败', 'Install failed')}: ${msg}`);
+    } finally {
+      this.ghInstallingName = '';
+    }
+  }
+
+  private async runCurseForgeSearch(): Promise<void> {
+    if (this.cfLoading) {
+      return;
+    }
+    this.cfLoading = true;
+    this.cfError = '';
+    try {
+      this.cfHits = await CurseForgeService.search(this.cfApiKeyInput, this.browseQuery, this.cfKind);
+    } catch (err) {
+      this.cfError = err instanceof Error ? err.message : String(err);
+      this.cfHits = [];
+    } finally {
+      this.cfLoading = false;
+    }
+  }
+
+  private async installCurseForgeHit(hit: CurseForgeHit): Promise<void> {
+    if (this.cfInstallingId !== 0) {
+      return;
+    }
+    if (hit.kind === 'datapack' && this.browseWorld.length === 0) {
+      this.toast(this.t('请先创建至少一个存档世界', 'Create a world first'));
+      return;
+    }
+    this.cfInstallingId = hit.id;
+    try {
+      const file = await CurseForgeService.install(this.filesDir, hit, this.browseWorld);
+      this.refreshLocalData();
+      this.toast(this.t(`已安装：${file}`, `Installed: ${file}`));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.toast(`${this.t('安装失败', 'Install failed')}: ${msg}`);
+    } finally {
+      this.cfInstallingId = 0;
+    }
   }
 
   private async switchSavedAccount(uuid: string): Promise<void> {
@@ -1405,7 +1619,7 @@ struct Index {
   private SidebarItem(tab: string) {
     Row({ space: 10 }) {
       Circle({ width: 6, height: 6 })
-        .fill(this.activeTab === tab ? C_ACCENT : 'transparent')
+        .fill(this.activeTab === tab ? this.cAccent() : 'transparent')
       Text(this.navLabel(tab))
         .fontSize(14)
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
@@ -1415,7 +1629,7 @@ struct Index {
     .height(42)
     .padding({ left: 12, right: 12 })
     .borderRadius(10)
-    .backgroundColor(this.activeTab === tab ? '#232636' : 'transparent')
+    .backgroundColor(this.activeTab === tab ? this.cCardAlt() : 'transparent')
     .onClick((): void => {
       this.activeTab = tab;
       this.refreshLocalData();
@@ -1428,12 +1642,12 @@ struct Index {
       Text(this.navLabel(tab))
         .fontSize(12)
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.activeTab === tab ? C_ACCENT : C_MUTED)
+        .fontColor(this.activeTab === tab ? this.cAccent() : C_MUTED)
       Rect()
         .width(20)
         .height(2)
         .borderRadius(1)
-        .fill(this.activeTab === tab ? C_ACCENT : 'transparent')
+        .fill(this.activeTab === tab ? this.cAccent() : 'transparent')
     }
     .layoutWeight(1)
     .height(52)
@@ -1452,7 +1666,7 @@ struct Index {
       .fontColor(color)
       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
       .borderRadius(999)
-      .backgroundColor('#252836')
+      .backgroundColor(this.cCardAlt())
   }
 
   @Builder
@@ -1478,7 +1692,7 @@ struct Index {
           Blank()
           this.StatusBadge(
             this.resourcesReady ? this.t('已就绪', 'Ready') : (this.mojangReady ? this.t('已下载', 'Downloaded') : this.t('未准备', 'Missing')),
-            this.resourcesReady ? C_OK : (this.mojangReady ? C_ACCENT : C_WARN)
+            this.resourcesReady ? C_OK : (this.mojangReady ? this.cAccent() : C_WARN)
           )
         }
         .width('100%')
@@ -1495,7 +1709,7 @@ struct Index {
             })
           Text(this.perfPresetLabel(this.gfxPreset))
             .fontSize(11)
-            .fontColor(C_ACCENT)
+            .fontColor(this.cAccent())
         }
         .width('100%')
 
@@ -1506,7 +1720,7 @@ struct Index {
             .width('100%')
             .padding({ left: 10, right: 10, top: 7, bottom: 7 })
             .borderRadius(8)
-            .backgroundColor('#252836')
+            .backgroundColor(this.cCardAlt())
         }
 
         Button(this.resourcesReady ? this.t('开始游戏', 'Play') : this.t('启动 Horizon', 'Launch Horizon'))
@@ -1515,7 +1729,7 @@ struct Index {
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FFFFFF')
-          .backgroundColor(C_ACCENT_BTN)
+          .backgroundColor(this.cAccentBtn())
           .borderRadius(12)
           .onClick((): void => {
             this.launchGame();
@@ -1524,8 +1738,8 @@ struct Index {
       .width('100%')
       .padding(18)
       .borderRadius(16)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Multi-Instance Card
       Column({ space: 10 }) {
@@ -1544,7 +1758,7 @@ struct Index {
           Button(this.showInstancesPanel ? this.t('收起', 'Hide') : `${this.t('管理', 'Manage')} (${this.instances.length})`)
             .height(32)
             .fontSize(12)
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               this.showInstancesPanel = !this.showInstancesPanel;
             })
@@ -1566,7 +1780,7 @@ struct Index {
                 Text(inst.name)
                   .fontSize(13)
                   .fontWeight(inst.id === this.activeInstanceId ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(inst.id === this.activeInstanceId ? C_ACCENT : C_TEXT)
+                  .fontColor(inst.id === this.activeInstanceId ? this.cAccent() : C_TEXT)
                 Text(inst.id)
                   .fontSize(10)
                   .fontColor(C_MUTED)
@@ -1577,7 +1791,7 @@ struct Index {
               Button(inst.id === this.activeInstanceId ? this.t('当前', 'Active') : this.t('切换', 'Use'))
                 .height(28)
                 .fontSize(11)
-                .backgroundColor(inst.id === this.activeInstanceId ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(inst.id === this.activeInstanceId ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => {
                   this.switchInstance(inst.id);
                 })
@@ -1595,7 +1809,7 @@ struct Index {
             .width('100%')
             .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .borderRadius(8)
-            .backgroundColor(C_SIDEBAR)
+            .backgroundColor(this.cSidebar())
           }, (inst: InstanceEntry): string => `${inst.id}_${this.activeInstanceId}`)
 
           Row({ space: 8 }) {
@@ -1605,8 +1819,8 @@ struct Index {
               .fontSize(12)
               .fontColor(C_TEXT)
               .placeholderColor(C_MUTED)
-              .backgroundColor(C_SIDEBAR)
-              .border({ width: 1, color: C_BORDER })
+              .backgroundColor(this.cSidebar())
+              .border({ width: 1, color: this.cBorder() })
               .borderRadius(8)
               .onChange((val: string): void => {
                 this.newInstanceName = val;
@@ -1614,7 +1828,7 @@ struct Index {
             Button(this.t('新建', 'Create'))
               .height(36)
               .fontSize(12)
-              .backgroundColor(C_ACCENT_BTN)
+              .backgroundColor(this.cAccentBtn())
               .onClick((): void => {
                 this.createInstance();
               })
@@ -1628,9 +1842,21 @@ struct Index {
             .height(36)
             .fontSize(12)
             .enabled(this.portPhase !== 'running')
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               this.pickAndImportMrpack();
+            })
+
+          Button(this.instanceExporting
+            ? this.t('正在打包实例...', 'Exporting instance...')
+            : this.t('导出当前实例 (.zip)', 'Export Active Instance (.zip)'))
+            .width('100%')
+            .height(36)
+            .fontSize(12)
+            .enabled(!this.instanceExporting)
+            .backgroundColor(this.cCardAlt())
+            .onClick((): void => {
+              this.exportActiveInstance();
             })
 
           if (this.portKind === 'mrpack' && this.portMessage.length > 0) {
@@ -1644,8 +1870,8 @@ struct Index {
       .width('100%')
       .padding(14)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Resources Card
       Column({ space: 10 }) {
@@ -1673,7 +1899,7 @@ struct Index {
         if (this.isDownloading() && this.dlTotal > 0) {
           Progress({ value: this.dlDone, total: this.dlTotal, type: ProgressType.Linear })
             .width('100%')
-            .color(C_ACCENT)
+            .color(this.cAccent())
         }
         if (this.dlError.length > 0) {
           Text(this.dlError).fontSize(12).fontColor(C_ERR).width('100%')
@@ -1701,7 +1927,7 @@ struct Index {
               .height(40)
               .fontSize(13)
               .enabled(this.ownsJava)
-              .backgroundColor(this.ownsJava ? C_ACCENT_BTN : C_CARD_ALT)
+              .backgroundColor(this.ownsJava ? this.cAccentBtn() : this.cCardAlt())
               .onClick((): void => {
                 horizonBridge.dlStart();
               })
@@ -1712,7 +1938,7 @@ struct Index {
             .height(40)
             .fontSize(13)
             .enabled(this.importPhase !== 'running')
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               this.pickAndImportZip();
             })
@@ -1722,8 +1948,8 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Overview Stats Grid
       Row({ space: 10 }) {
@@ -1739,8 +1965,8 @@ struct Index {
         .layoutWeight(1)
         .padding(14)
         .borderRadius(12)
-        .backgroundColor(C_CARD)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cCard())
+        .border({ width: 1, color: this.cBorder() })
         .onClick((): void => {
           this.activeTab = 'worlds';
           this.refreshLocalData();
@@ -1758,8 +1984,8 @@ struct Index {
         .layoutWeight(1)
         .padding(14)
         .borderRadius(12)
-        .backgroundColor(C_CARD)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cCard())
+        .border({ width: 1, color: this.cBorder() })
         .onClick((): void => {
           this.activeTab = 'packs';
           this.refreshLocalData();
@@ -1769,7 +1995,7 @@ struct Index {
           Text(this.gfxApiLabel.toUpperCase())
             .fontSize(15)
             .fontWeight(FontWeight.Bold)
-            .fontColor(C_ACCENT)
+            .fontColor(this.cAccent())
           Text(this.t('游戏内图形后端', 'In-game API'))
             .fontSize(11)
             .fontColor(C_MUTED)
@@ -1777,8 +2003,8 @@ struct Index {
         .layoutWeight(1)
         .padding(14)
         .borderRadius(12)
-        .backgroundColor(C_CARD)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cCard())
+        .border({ width: 1, color: this.cBorder() })
         .onClick((): void => {
           this.activeTab = 'settings';
           this.refreshLocalData();
@@ -1796,7 +2022,7 @@ struct Index {
           Blank()
           Text(`${this.t('触控', 'Touch')}: ${this.touchSchemeLabel(this.touchScheme)}`)
             .fontSize(12)
-            .fontColor(C_ACCENT)
+            .fontColor(this.cAccent())
             .onClick((): void => {
               this.activeTab = 'settings';
             })
@@ -1813,8 +2039,8 @@ struct Index {
       .width('100%')
       .padding(14)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
     }
     .width('100%')
   }
@@ -1840,7 +2066,7 @@ struct Index {
           Button(this.t('添加', 'Add'))
             .height(34)
             .fontSize(12)
-            .backgroundColor(C_ACCENT_BTN)
+            .backgroundColor(this.cAccentBtn())
             .onClick((): void => {
               this.openAddServerForm();
             })
@@ -1848,7 +2074,7 @@ struct Index {
           Button(this.t('刷新', 'Refresh'))
             .height(34)
             .fontSize(12)
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               this.refreshLocalData();
             })
@@ -1861,7 +2087,7 @@ struct Index {
           .layoutWeight(1)
           .height(34)
           .fontSize(12)
-          .backgroundColor(this.worldsSubTab === 'worlds' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.worldsSubTab === 'worlds' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.worldsSubTab = 'worlds';
           })
@@ -1869,7 +2095,7 @@ struct Index {
           .layoutWeight(1)
           .height(34)
           .fontSize(12)
-          .backgroundColor(this.worldsSubTab === 'servers' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.worldsSubTab === 'servers' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.worldsSubTab = 'servers';
           })
@@ -1889,8 +2115,8 @@ struct Index {
               .fontSize(13)
               .fontColor(C_TEXT)
               .placeholderColor(C_MUTED)
-              .backgroundColor(C_SIDEBAR)
-              .border({ width: 1, color: C_BORDER })
+              .backgroundColor(this.cSidebar())
+              .border({ width: 1, color: this.cBorder() })
               .borderRadius(8)
               .onChange((val: string): void => {
                 this.serverNameInput = val;
@@ -1900,8 +2126,8 @@ struct Index {
               .fontSize(13)
               .fontColor(C_TEXT)
               .placeholderColor(C_MUTED)
-              .backgroundColor(C_SIDEBAR)
-              .border({ width: 1, color: C_BORDER })
+              .backgroundColor(this.cSidebar())
+              .border({ width: 1, color: this.cBorder() })
               .borderRadius(8)
               .onChange((val: string): void => {
                 this.serverIpInput = val;
@@ -1910,24 +2136,24 @@ struct Index {
               Text(this.t('服务器资源包:', 'Server packs:')).fontSize(12).fontColor(C_MUTED)
               Button(this.t('询问', 'Prompt'))
                 .height(28).fontSize(11)
-                .backgroundColor(this.serverAcceptTextures === -1 ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.serverAcceptTextures === -1 ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.serverAcceptTextures = -1; })
               Button(this.t('启用', 'Yes'))
                 .height(28).fontSize(11)
-                .backgroundColor(this.serverAcceptTextures === 1 ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.serverAcceptTextures === 1 ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.serverAcceptTextures = 1; })
               Button(this.t('禁用', 'No'))
                 .height(28).fontSize(11)
-                .backgroundColor(this.serverAcceptTextures === 0 ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.serverAcceptTextures === 0 ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.serverAcceptTextures = 0; })
             }
             .width('100%')
             Row({ space: 8 }) {
               Button(this.t('取消', 'Cancel'))
-                .layoutWeight(1).height(34).fontSize(12).backgroundColor(C_CARD_ALT)
+                .layoutWeight(1).height(34).fontSize(12).backgroundColor(this.cCardAlt())
                 .onClick((): void => { this.showServerForm = false; })
               Button(this.t('保存', 'Save'))
-                .layoutWeight(1).height(34).fontSize(12).backgroundColor(C_ACCENT_BTN)
+                .layoutWeight(1).height(34).fontSize(12).backgroundColor(this.cAccentBtn())
                 .onClick((): void => { this.saveServerForm(); })
             }
             .width('100%')
@@ -1935,8 +2161,8 @@ struct Index {
           .width('100%')
           .padding(14)
           .borderRadius(14)
-          .backgroundColor(C_CARD)
-          .border({ width: 1, color: C_BORDER })
+          .backgroundColor(this.cCard())
+          .border({ width: 1, color: this.cBorder() })
         }
 
         if (this.servers.length === 0) {
@@ -1949,15 +2175,15 @@ struct Index {
           .width('100%')
           .padding(24)
           .borderRadius(14)
-          .backgroundColor(C_CARD)
-          .border({ width: 1, color: C_BORDER })
+          .backgroundColor(this.cCard())
+          .border({ width: 1, color: this.cBorder() })
         } else {
           ForEach(this.servers, (srv: ServerEntry, idx: number): void => {
             Column({ space: 8 }) {
               Row({ space: 10 }) {
                 Column({ space: 2 }) {
                   Text(srv.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C_TEXT).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(srv.ip).fontSize(12).fontFamily('monospace').fontColor(C_ACCENT).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(srv.ip).fontSize(12).fontFamily('monospace').fontColor(this.cAccent()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
@@ -1966,15 +2192,15 @@ struct Index {
               .width('100%')
               Row({ space: 6 }) {
                 Button(this.t('上移', 'Up'))
-                  .layoutWeight(1).height(30).fontSize(11).backgroundColor(C_CARD_ALT)
+                  .layoutWeight(1).height(30).fontSize(11).backgroundColor(this.cCardAlt())
                   .enabled(idx > 0)
                   .onClick((): void => { this.moveServer(idx, -1); })
                 Button(this.t('下移', 'Down'))
-                  .layoutWeight(1).height(30).fontSize(11).backgroundColor(C_CARD_ALT)
+                  .layoutWeight(1).height(30).fontSize(11).backgroundColor(this.cCardAlt())
                   .enabled(idx < this.servers.length - 1)
                   .onClick((): void => { this.moveServer(idx, 1); })
                 Button(this.t('编辑', 'Edit'))
-                  .layoutWeight(1).height(30).fontSize(11).backgroundColor(C_CARD_ALT)
+                  .layoutWeight(1).height(30).fontSize(11).backgroundColor(this.cCardAlt())
                   .onClick((): void => { this.openEditServerForm(idx); })
                 Button(this.t('删', 'Del'))
                   .height(30).fontSize(11).fontColor(C_ERR).backgroundColor('#2B1D21')
@@ -1985,8 +2211,8 @@ struct Index {
             .width('100%')
             .padding(14)
             .borderRadius(14)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
           }, (srv: ServerEntry, idx: number): string => `srv_${idx}_${srv.ip}_${srv.name}`)
         }
 
@@ -2014,8 +2240,8 @@ struct Index {
               .fontSize(12)
               .fontColor(C_TEXT)
               .placeholderColor(C_MUTED)
-              .backgroundColor(C_CARD)
-              .border({ width: 1, color: C_BORDER })
+              .backgroundColor(this.cCard())
+              .border({ width: 1, color: this.cBorder() })
               .borderRadius(8)
               .onChange((val: string): void => {
                 this.friendsRelayInput = val;
@@ -2023,7 +2249,7 @@ struct Index {
             Button(this.t('保存', 'Save'))
               .height(36)
               .fontSize(12)
-              .backgroundColor(C_ACCENT_BTN)
+              .backgroundColor(this.cAccentBtn())
               .onClick((): void => {
                 const ok = GameDataStore.writeFriendsRelay(this.filesDir, this.friendsRelayInput);
                 this.toast(ok ? this.t('已保存中继地址（重启游戏生效）', 'Saved friendsRelay') : this.t('保存失败', 'Save failed'));
@@ -2041,8 +2267,8 @@ struct Index {
         .width('100%')
         .padding(12)
         .borderRadius(12)
-        .backgroundColor(C_SIDEBAR)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cSidebar())
+        .border({ width: 1, color: this.cBorder() })
       } else if (this.worlds.length === 0) {
         Column({ space: 6 }) {
           Text(this.t('暂无存档世界', 'No worlds yet'))
@@ -2055,8 +2281,8 @@ struct Index {
         .width('100%')
         .padding(24)
         .borderRadius(14)
-        .backgroundColor(C_CARD)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cCard())
+        .border({ width: 1, color: this.cBorder() })
       } else {
         ForEach(this.worlds, (w: WorldEntry): void => {
           Column({ space: 10 }) {
@@ -2071,13 +2297,13 @@ struct Index {
                   Text(w.folder.substring(0, 1).toUpperCase())
                     .fontSize(20)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(C_ACCENT)
+                    .fontColor(this.cAccent())
                 }
                 .width(48)
                 .height(48)
                 .borderRadius(8)
                 .justifyContent(FlexAlign.Center)
-                .backgroundColor(C_CARD_ALT)
+                .backgroundColor(this.cCardAlt())
               }
               Column({ space: 3 }) {
                 Text(w.folder)
@@ -2098,7 +2324,7 @@ struct Index {
                 .layoutWeight(1)
                 .height(34)
                 .fontSize(12)
-                .backgroundColor(C_ACCENT_BTN)
+                .backgroundColor(this.cAccentBtn())
                 .onClick((): void => {
                   GameDataStore.backupWorld(this.filesDir, w.folder)
                     .then((): void => {
@@ -2113,7 +2339,7 @@ struct Index {
                 .layoutWeight(1)
                 .height(34)
                 .fontSize(12)
-                .backgroundColor(C_CARD_ALT)
+                .backgroundColor(this.cCardAlt())
                 .onClick((): void => {
                   const dst = GameDataStore.copyWorld(this.filesDir, w.folder);
                   this.refreshLocalData();
@@ -2147,7 +2373,7 @@ struct Index {
               Button(this.t('添加数据包 (.zip)', 'Add Data Pack'))
                 .height(28)
                 .fontSize(11)
-                .backgroundColor(C_CARD_ALT)
+                .backgroundColor(this.cCardAlt())
                 .onClick((): void => {
                   this.pickAndAddDataPack(w.folder);
                 })
@@ -2180,14 +2406,14 @@ struct Index {
               .width('100%')
               .padding({ left: 10, right: 10, top: 8, bottom: 8 })
               .borderRadius(8)
-              .backgroundColor(C_SIDEBAR)
+              .backgroundColor(this.cSidebar())
             }
           }
           .width('100%')
           .padding(14)
           .borderRadius(14)
-          .backgroundColor(C_CARD)
-          .border({ width: 1, color: C_BORDER })
+          .backgroundColor(this.cCard())
+          .border({ width: 1, color: this.cBorder() })
         }, (w: WorldEntry): string => `${w.folder}_${w.mtimeMs}`)
       }
     }
@@ -2211,14 +2437,14 @@ struct Index {
               .height(34)
               .fontSize(11)
               .enabled(this.portPhase !== 'running')
-              .backgroundColor(C_CARD_ALT)
+              .backgroundColor(this.cCardAlt())
               .onClick((): void => {
                 this.pickAndPortJar();
               })
             Button(this.t('导入 .hmod', 'Import .hmod'))
               .height(34)
               .fontSize(11)
-              .backgroundColor(C_ACCENT_BTN)
+              .backgroundColor(this.cAccentBtn())
               .onClick((): void => {
                 this.pickAndImportMod();
               })
@@ -2227,7 +2453,7 @@ struct Index {
           Button(this.packSubTab === 'shader' ? this.t('添加光影包', 'Add Shader') : this.t('添加资源包', 'Add Pack'))
             .height(34)
             .fontSize(12)
-            .backgroundColor(C_ACCENT_BTN)
+            .backgroundColor(this.cAccentBtn())
             .onClick((): void => {
               this.pickAndAddPack(this.packSubTab);
             })
@@ -2241,7 +2467,7 @@ struct Index {
           .height(32)
           .fontSize(11)
           .padding({ left: 4, right: 4 })
-          .backgroundColor(this.packSubTab === 'mods' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.packSubTab === 'mods' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.packSubTab = 'mods';
           })
@@ -2250,15 +2476,17 @@ struct Index {
           .height(32)
           .fontSize(11)
           .padding({ left: 4, right: 4 })
-          .backgroundColor(this.packSubTab === 'browse' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.packSubTab === 'browse' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.packSubTab = 'browse';
             if (this.browseSource === 'horizon') {
               if (this.regProjects.length === 0 && !this.regLoading) {
                 this.loadHorizonRegistry(false);
               }
-            } else if (this.browseHits.length === 0 && !this.browseLoading) {
-              this.runModrinthSearch();
+            } else if (this.browseSource === 'modrinth') {
+              if (this.browseHits.length === 0 && !this.browseLoading) {
+                this.runModrinthSearch();
+              }
             }
           })
         Button(`${this.t('资源', 'Res')} (${this.resourcePacks.length})`)
@@ -2266,7 +2494,7 @@ struct Index {
           .height(32)
           .fontSize(11)
           .padding({ left: 4, right: 4 })
-          .backgroundColor(this.packSubTab === 'resource' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.packSubTab === 'resource' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.packSubTab = 'resource';
           })
@@ -2275,7 +2503,7 @@ struct Index {
           .height(32)
           .fontSize(11)
           .padding({ left: 4, right: 4 })
-          .backgroundColor(this.packSubTab === 'shader' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.packSubTab === 'shader' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.packSubTab = 'shader';
           })
@@ -2284,7 +2512,7 @@ struct Index {
           .height(32)
           .fontSize(11)
           .padding({ left: 4, right: 4 })
-          .backgroundColor(this.packSubTab === 'shots' ? C_ACCENT_BTN : C_CARD_ALT)
+          .backgroundColor(this.packSubTab === 'shots' ? this.cAccentBtn() : this.cCardAlt())
           .onClick((): void => {
             this.packSubTab = 'shots';
           })
@@ -2310,8 +2538,8 @@ struct Index {
         .width('100%')
         .padding(12)
         .borderRadius(12)
-        .backgroundColor(C_SIDEBAR)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cSidebar())
+        .border({ width: 1, color: this.cBorder() })
 
         if (this.mods.length === 0) {
           Text(this.t('暂无已安装模组，点击右上角导入 .hmod 文件。', 'No content mods installed yet.'))
@@ -2320,8 +2548,8 @@ struct Index {
             .width('100%')
             .padding(20)
             .borderRadius(14)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
         } else {
           ForEach(this.mods, (m: ModEntry): void => {
             Row({ space: 10 }) {
@@ -2332,7 +2560,7 @@ struct Index {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: m.enabled })
-                .selectedColor(C_ACCENT)
+                .selectedColor(this.cAccent())
                 .onChange((isOn: boolean): void => {
                   GameDataStore.toggleMod(this.filesDir, m.modId, isOn);
                   this.refreshLocalData();
@@ -2352,8 +2580,8 @@ struct Index {
             .width('100%')
             .padding(12)
             .borderRadius(12)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
           }, (m: ModEntry): string => `mod_${m.fileName}_${m.enabled}`)
         }
       } else if (this.packSubTab === 'browse') {
@@ -2363,7 +2591,7 @@ struct Index {
               .layoutWeight(1)
               .height(34)
               .fontSize(12)
-              .backgroundColor(this.browseSource === 'horizon' ? C_ACCENT_BTN : C_CARD_ALT)
+              .backgroundColor(this.browseSource === 'horizon' ? this.cAccentBtn() : this.cCardAlt())
               .onClick((): void => {
                 this.browseSource = 'horizon';
                 if (this.regProjects.length === 0 && !this.regLoading) {
@@ -2374,7 +2602,7 @@ struct Index {
               .layoutWeight(1)
               .height(34)
               .fontSize(12)
-              .backgroundColor(this.browseSource === 'modrinth' ? C_ACCENT_BTN : C_CARD_ALT)
+              .backgroundColor(this.browseSource === 'modrinth' ? this.cAccentBtn() : this.cCardAlt())
               .onClick((): void => {
                 this.browseSource = 'modrinth';
                 if (this.browseHits.length === 0 && !this.browseLoading) {
@@ -2385,37 +2613,77 @@ struct Index {
           .width('100%')
 
           Row({ space: 8 }) {
+            Button('GitHub Release')
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(12)
+              .backgroundColor(this.browseSource === 'github' ? this.cAccentBtn() : this.cCardAlt())
+              .onClick((): void => {
+                this.browseSource = 'github';
+              })
+            Button('CurseForge')
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(12)
+              .backgroundColor(this.browseSource === 'curseforge' ? this.cAccentBtn() : this.cCardAlt())
+              .onClick((): void => {
+                this.browseSource = 'curseforge';
+              })
+          }
+          .width('100%')
+
+          Row({ space: 8 }) {
             TextInput({
-              text: this.browseQuery,
+              text: this.browseSource === 'github' ? this.ghRepoInput : this.browseQuery,
               placeholder: this.browseSource === 'horizon'
                 ? this.t('筛选 Horizon 仓库（名称 / 作者）...', 'Filter Horizon registry...')
-                : this.t('搜索 Modrinth（如 Faithful）...', 'Search Modrinth...')
+                : (this.browseSource === 'github'
+                  ? this.t('owner/repo 或 Release 链接...', 'owner/repo or release URL...')
+                  : (this.browseSource === 'curseforge'
+                    ? this.t('搜索 CurseForge（需自备 API Key）...', 'Search CurseForge...')
+                    : this.t('搜索 Modrinth（如 Faithful）...', 'Search Modrinth...')))
             })
               .layoutWeight(1)
               .height(38)
               .fontSize(13)
               .fontColor(C_TEXT)
               .placeholderColor(C_MUTED)
-              .backgroundColor(C_CARD)
-              .border({ width: 1, color: C_BORDER })
+              .backgroundColor(this.cCard())
+              .border({ width: 1, color: this.cBorder() })
               .borderRadius(10)
               .onChange((val: string): void => {
-                this.browseQuery = val;
+                if (this.browseSource === 'github') {
+                  this.ghRepoInput = val;
+                } else {
+                  this.browseQuery = val;
+                }
               })
               .onSubmit((): void => {
                 if (this.browseSource === 'modrinth') {
                   this.runModrinthSearch();
+                } else if (this.browseSource === 'github') {
+                  this.runGitHubLookup();
+                } else if (this.browseSource === 'curseforge') {
+                  this.runCurseForgeSearch();
                 }
               })
             Button(this.browseSource === 'horizon'
               ? (this.regLoading ? '...' : this.t('刷新', 'Sync'))
-              : (this.browseLoading ? '...' : this.t('搜索', 'Search')))
+              : (this.browseSource === 'github'
+                ? (this.ghLoading ? '...' : this.t('查询', 'Fetch'))
+                : (this.browseSource === 'curseforge'
+                  ? (this.cfLoading ? '...' : this.t('搜索', 'Search'))
+                  : (this.browseLoading ? '...' : this.t('搜索', 'Search')))))
               .height(38)
               .fontSize(12)
-              .backgroundColor(C_ACCENT_BTN)
+              .backgroundColor(this.cAccentBtn())
               .onClick((): void => {
                 if (this.browseSource === 'horizon') {
                   this.loadHorizonRegistry(true);
+                } else if (this.browseSource === 'github') {
+                  this.runGitHubLookup();
+                } else if (this.browseSource === 'curseforge') {
+                  this.runCurseForgeSearch();
                 } else {
                   this.runModrinthSearch();
                 }
@@ -2427,23 +2695,23 @@ struct Index {
             Row({ space: 6 }) {
               Button(this.t('内容模组', 'Mods'))
                 .layoutWeight(1).height(30).fontSize(10).padding({ left: 2, right: 2 })
-                .backgroundColor(this.regKind === 'mod' ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.regKind === 'mod' ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.regKind = 'mod'; })
               Button(this.t('资源包', 'Res'))
                 .layoutWeight(1).height(30).fontSize(10).padding({ left: 2, right: 2 })
-                .backgroundColor(this.regKind === 'resourcepack' ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.regKind === 'resourcepack' ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.regKind = 'resourcepack'; })
               Button(this.t('光影', 'Shd'))
                 .layoutWeight(1).height(30).fontSize(10).padding({ left: 2, right: 2 })
-                .backgroundColor(this.regKind === 'shader' ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.regKind === 'shader' ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.regKind = 'shader'; })
               Button(this.t('数据包', 'Data'))
                 .layoutWeight(1).height(30).fontSize(10).padding({ left: 2, right: 2 })
-                .backgroundColor(this.regKind === 'datapack' ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.regKind === 'datapack' ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.regKind = 'datapack'; })
               Button(this.t('源码模组', 'Source'))
                 .layoutWeight(1).height(30).fontSize(10).padding({ left: 2, right: 2 })
-                .backgroundColor(this.regKind === 'native-mod' ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(this.regKind === 'native-mod' ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => { this.regKind = 'native-mod'; })
             }
             .width('100%')
@@ -2466,7 +2734,7 @@ struct Index {
                 ? `${this.t('安装目标世界', 'Target world')}: ${this.browseWorld}`
                 : this.t('未找到世界存档，请先创建世界再安装数据包。', 'No world found yet.'))
                 .fontSize(11)
-                .fontColor(this.browseWorld.length > 0 ? C_ACCENT : C_WARN)
+                .fontColor(this.browseWorld.length > 0 ? this.cAccent() : C_WARN)
                 .width('100%')
             }
 
@@ -2549,16 +2817,16 @@ struct Index {
                 .width('100%')
                 .padding(12)
                 .borderRadius(12)
-                .backgroundColor(C_CARD)
-                .border({ width: 1, color: C_BORDER })
+                .backgroundColor(this.cCard())
+                .border({ width: 1, color: this.cBorder() })
               }, (proj: RegistryProject): string => `reg_${proj.id}_${proj.version}`)
             }
-          } else {
+          } else if (this.browseSource === 'modrinth') {
           Row({ space: 8 }) {
             Button(this.t('资源包', 'Resource'))
               .height(30)
               .fontSize(11)
-              .backgroundColor(this.browseKind === 'resourcepack' ? C_ACCENT_BTN : C_CARD_ALT)
+              .backgroundColor(this.browseKind === 'resourcepack' ? this.cAccentBtn() : this.cCardAlt())
               .onClick((): void => {
                 this.browseKind = 'resourcepack';
                 this.runModrinthSearch();
@@ -2566,7 +2834,7 @@ struct Index {
             Button(this.t('数据包', 'Data Pack'))
               .height(30)
               .fontSize(11)
-              .backgroundColor(this.browseKind === 'datapack' ? C_ACCENT_BTN : C_CARD_ALT)
+              .backgroundColor(this.browseKind === 'datapack' ? this.cAccentBtn() : this.cCardAlt())
               .onClick((): void => {
                 this.browseKind = 'datapack';
                 this.runModrinthSearch();
@@ -2574,7 +2842,7 @@ struct Index {
             Blank()
             Text(this.t('仅 26.3', '26.3 only')).fontSize(11).fontColor(C_MUTED)
             Toggle({ type: ToggleType.Switch, isOn: this.browseOnly263 })
-              .selectedColor(C_ACCENT)
+              .selectedColor(this.cAccent())
               .onChange((v: boolean): void => {
                 this.browseOnly263 = v;
                 this.runModrinthSearch();
@@ -2587,7 +2855,7 @@ struct Index {
               ? `${this.t('安装目标世界', 'Target world')}: ${this.browseWorld}`
               : this.t('未找到世界存档，请先创建世界再安装数据包。', 'No world found yet.'))
               .fontSize(11)
-              .fontColor(this.browseWorld.length > 0 ? C_ACCENT : C_WARN)
+              .fontColor(this.browseWorld.length > 0 ? this.cAccent() : C_WARN)
               .width('100%')
           }
 
@@ -2621,7 +2889,7 @@ struct Index {
                   .height(32)
                   .fontSize(11)
                   .enabled(this.browseInstallingId.length === 0)
-                  .backgroundColor(C_ACCENT_BTN)
+                  .backgroundColor(this.cAccentBtn())
                   .onClick((): void => {
                     this.installModrinthHit(hit);
                   })
@@ -2629,10 +2897,119 @@ struct Index {
               .width('100%')
               .padding(12)
               .borderRadius(12)
-              .backgroundColor(C_CARD)
-              .border({ width: 1, color: C_BORDER })
+              .backgroundColor(this.cCard())
+              .border({ width: 1, color: this.cBorder() })
             }, (hit: ModrinthHit): string => `${hit.projectId}_${this.browseKind}`)
           }
+          } else if (this.browseSource === 'github') {
+            Text(this.t(
+              '直连 GitHub Release（仅允许 github.com 与 githubusercontent.com 域名）。第三方仓库未经官方审核，请自行核对作者与 SHA-256。',
+              'Fetches GitHub Releases directly. Third-party repositories are unreviewed; verify author and SHA-256 before installing.'
+            ))
+              .fontSize(10)
+              .fontColor(C_WARN)
+              .width('100%')
+
+            if (this.ghError.length > 0) {
+              Text(this.ghError).fontSize(12).fontColor(C_ERR).width('100%')
+            }
+
+            if (this.ghLoading) {
+              Text(this.t('正在读取 Release 附件...', 'Fetching release assets...')).fontSize(12).fontColor(C_MUTED).padding(16)
+            } else if (this.ghAssets.length === 0) {
+              Text(this.t('输入 owner/repo 或 Release 链接后点击查询。', 'Enter owner/repo or a release URL and tap Fetch.')).fontSize(12).fontColor(C_MUTED).padding(16)
+            } else {
+              ForEach(this.ghAssets, (asset: GitHubReleaseAsset): void => {
+                Row({ space: 10 }) {
+                  Column({ space: 3 }) {
+                    Text(asset.name).fontSize(13).fontWeight(FontWeight.Medium).fontColor(C_TEXT).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(`${asset.repoSlug} · ${asset.tagName} · ${formatBytes(asset.size)} · ${asset.kind}`).fontSize(10).fontColor(C_MUTED)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  Button(this.ghInstallingName === asset.name ? this.t('下载中', '...') : this.t('安装', 'Get'))
+                    .height(32)
+                    .fontSize(11)
+                    .enabled(this.ghInstallingName.length === 0)
+                    .backgroundColor(this.cAccentBtn())
+                    .onClick((): void => {
+                      this.installGitHubAsset(asset);
+                    })
+                }
+                .width('100%')
+                .padding(12)
+                .borderRadius(12)
+                .backgroundColor(this.cCard())
+                .border({ width: 1, color: this.cBorder() })
+              }, (asset: GitHubReleaseAsset): string => `${asset.repoSlug}_${asset.tagName}_${asset.name}`)
+            }
+          } else if (this.browseSource === 'curseforge') {
+            Row({ space: 6 }) {
+              Button(this.t('资源包', 'Resource'))
+                .layoutWeight(1).height(30).fontSize(11)
+                .backgroundColor(this.cfKind === 'resourcepack' ? this.cAccentBtn() : this.cCardAlt())
+                .onClick((): void => { this.cfKind = 'resourcepack'; })
+              Button(this.t('光影', 'Shader'))
+                .layoutWeight(1).height(30).fontSize(11)
+                .backgroundColor(this.cfKind === 'shader' ? this.cAccentBtn() : this.cCardAlt())
+                .onClick((): void => { this.cfKind = 'shader'; })
+              Button(this.t('数据包', 'Data Pack'))
+                .layoutWeight(1).height(30).fontSize(11)
+                .backgroundColor(this.cfKind === 'datapack' ? this.cAccentBtn() : this.cCardAlt())
+                .onClick((): void => { this.cfKind = 'datapack'; })
+            }
+            .width('100%')
+
+            Text(this.cfApiKeyInput.trim().length > 0
+              ? this.t('仅支持资源包 / 光影 / 数据包（forgecdn.net 直链）。', 'Supports resource packs, shaders, and data packs via forgecdn.net.')
+              : this.t('请先在「设置 -> CurseForge API Key」填入你自己的 API Key。', 'Set your own CurseForge API Key in Settings first.'))
+              .fontSize(10)
+              .fontColor(this.cfApiKeyInput.trim().length > 0 ? C_MUTED : C_WARN)
+              .width('100%')
+
+            if (this.cfKind === 'datapack') {
+              Text(this.browseWorld.length > 0
+                ? `${this.t('安装目标世界', 'Target world')}: ${this.browseWorld}`
+                : this.t('未找到世界存档，请先创建世界再安装数据包。', 'No world found yet.'))
+                .fontSize(11)
+                .fontColor(this.browseWorld.length > 0 ? this.cAccent() : C_WARN)
+                .width('100%')
+            }
+
+            if (this.cfError.length > 0) {
+              Text(this.cfError).fontSize(12).fontColor(C_ERR).width('100%')
+            }
+
+            if (this.cfLoading) {
+              Text(this.t('正在搜索 CurseForge...', 'Searching CurseForge...')).fontSize(12).fontColor(C_MUTED).padding(16)
+            } else if (this.cfHits.length === 0) {
+              Text(this.t('输入关键字并点击搜索。', 'Enter a query and tap Search.')).fontSize(12).fontColor(C_MUTED).padding(16)
+            } else {
+              ForEach(this.cfHits, (hit: CurseForgeHit): void => {
+                Row({ space: 10 }) {
+                  Column({ space: 3 }) {
+                    Text(hit.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor(C_TEXT).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(hit.summary).fontSize(11).fontColor(C_MUTED).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(`${hit.fileName} · ${formatBytes(hit.fileLength)} · ${hit.downloadCount} ${this.t('次下载', 'dl')}`).fontSize(10).fontColor('#6E7488').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  Button(this.cfInstallingId === hit.id ? this.t('下载中', '...') : this.t('安装', 'Get'))
+                    .height(32)
+                    .fontSize(11)
+                    .enabled(this.cfInstallingId === 0)
+                    .backgroundColor(this.cAccentBtn())
+                    .onClick((): void => {
+                      this.installCurseForgeHit(hit);
+                    })
+                }
+                .width('100%')
+                .padding(12)
+                .borderRadius(12)
+                .backgroundColor(this.cCard())
+                .border({ width: 1, color: this.cBorder() })
+              }, (hit: CurseForgeHit): string => `cf_${hit.id}_${hit.kind}`)
+            }
           }
         }
         .width('100%')
@@ -2644,8 +3021,8 @@ struct Index {
             .width('100%')
             .padding(20)
             .borderRadius(14)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
         } else {
           ForEach(this.resourcePacks, (p: PackEntry): void => {
             Row({ space: 10 }) {
@@ -2656,7 +3033,7 @@ struct Index {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: p.enabled })
-                .selectedColor(C_ACCENT)
+                .selectedColor(this.cAccent())
                 .onChange((isOn: boolean): void => {
                   GameDataStore.toggleResourcePack(this.filesDir, p.name, isOn);
                   this.refreshLocalData();
@@ -2676,8 +3053,8 @@ struct Index {
             .width('100%')
             .padding(12)
             .borderRadius(12)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
           }, (p: PackEntry): string => `res_${p.name}_${p.enabled}`)
         }
       } else if (this.packSubTab === 'shader') {
@@ -2688,8 +3065,8 @@ struct Index {
             .width('100%')
             .padding(20)
             .borderRadius(14)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
         } else {
           ForEach(this.shaderPacks, (p: PackEntry): void => {
             Row({ space: 10 }) {
@@ -2702,7 +3079,7 @@ struct Index {
               Button(p.enabled ? this.t('已启用', 'Active') : this.t('启用', 'Use'))
                 .height(30)
                 .fontSize(11)
-                .backgroundColor(p.enabled ? C_ACCENT_BTN : C_CARD_ALT)
+                .backgroundColor(p.enabled ? this.cAccentBtn() : this.cCardAlt())
                 .onClick((): void => {
                   GameDataStore.selectShaderPack(this.filesDir, p.enabled ? '' : p.name);
                   this.refreshLocalData();
@@ -2722,8 +3099,8 @@ struct Index {
             .width('100%')
             .padding(12)
             .borderRadius(12)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
           }, (p: PackEntry): string => `shd_${p.name}_${p.enabled}`)
         }
       } else {
@@ -2734,8 +3111,8 @@ struct Index {
             .width('100%')
             .padding(20)
             .borderRadius(14)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
         } else {
           ForEach(this.screenshots, (s: ScreenshotEntry): void => {
             Row({ space: 10 }) {
@@ -2764,8 +3141,8 @@ struct Index {
             .width('100%')
             .padding(10)
             .borderRadius(12)
-            .backgroundColor(C_CARD)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cCard())
+            .border({ width: 1, color: this.cBorder() })
           }, (s: ScreenshotEntry): string => `${s.name}_${s.mtimeMs}`)
         }
       }
@@ -2805,7 +3182,7 @@ struct Index {
         Button(this.t('复制', 'Copy'))
           .height(34)
           .fontSize(12)
-          .backgroundColor(C_CARD_ALT)
+          .backgroundColor(this.cCardAlt())
           .margin({ right: 6 })
           .onClick((): void => {
             this.copyText(this.filteredLogText());
@@ -2813,7 +3190,7 @@ struct Index {
         Button(this.t('刷新', 'Refresh'))
           .height(34)
           .fontSize(12)
-          .backgroundColor(C_ACCENT_BTN)
+          .backgroundColor(this.cAccentBtn())
           .onClick((): void => {
             this.refreshLocalData();
           })
@@ -2825,8 +3202,8 @@ struct Index {
         .fontSize(13)
         .fontColor(C_TEXT)
         .placeholderColor(C_MUTED)
-        .backgroundColor(C_CARD)
-        .border({ width: 1, color: C_BORDER })
+        .backgroundColor(this.cCard())
+        .border({ width: 1, color: this.cBorder() })
         .borderRadius(10)
         .onChange((val: string): void => {
           this.logFilter = val;
@@ -2844,7 +3221,7 @@ struct Index {
       .constraintSize({ minHeight: 260, maxHeight: 520 })
       .backgroundColor('#0B0D12')
       .borderRadius(12)
-      .border({ width: 1, color: C_BORDER })
+      .border({ width: 1, color: this.cBorder() })
     }
     .width('100%')
   }
@@ -2881,7 +3258,7 @@ struct Index {
             Button(this.t('退出', 'Sign out'))
               .height(30)
               .fontSize(12)
-              .backgroundColor(C_CARD_ALT)
+              .backgroundColor(this.cCardAlt())
               .onClick((): void => {
                 horizonBridge.authSignOut();
                 AccountStore.clearPublicProfile(this.filesDir);
@@ -2902,7 +3279,7 @@ struct Index {
               Text(this.authUserCode)
                 .fontSize(20)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(C_ACCENT)
+                .fontColor(this.cAccent())
                 .width('100%')
                 .textAlign(TextAlign.Center)
               Row({ space: 8 }) {
@@ -2910,7 +3287,7 @@ struct Index {
                   .layoutWeight(1)
                   .height(34)
                   .fontSize(12)
-                  .backgroundColor(C_CARD_ALT)
+                  .backgroundColor(this.cCardAlt())
                   .onClick((): void => {
                     this.copyText(this.authUserCode);
                   })
@@ -2918,7 +3295,7 @@ struct Index {
                   .layoutWeight(1)
                   .height(34)
                   .fontSize(12)
-                  .backgroundColor(C_ACCENT_BTN)
+                  .backgroundColor(this.cAccentBtn())
                   .onClick((): void => {
                     this.openBrowser(this.authUri);
                   })
@@ -2928,7 +3305,7 @@ struct Index {
             .width('100%')
             .padding(10)
             .borderRadius(10)
-            .backgroundColor(C_SIDEBAR)
+            .backgroundColor(this.cSidebar())
           }
 
           if (this.authError.length > 0) {
@@ -2942,7 +3319,7 @@ struct Index {
           .width('100%')
           .height(40)
           .fontSize(13)
-          .backgroundColor(this.ownsJava && this.accountName.length > 0 ? C_CARD_ALT : C_ACCENT_BTN)
+          .backgroundColor(this.ownsJava && this.accountName.length > 0 ? this.cCardAlt() : this.cAccentBtn())
           .enabled(this.clientIdInput.length > 0)
           .onClick((): void => {
             horizonBridge.authStart();
@@ -2959,7 +3336,7 @@ struct Index {
                 Column({ space: 1 }) {
                   Text(acc.name)
                     .fontSize(13)
-                    .fontColor(acc.uuid === this.accountUuid ? C_ACCENT : C_TEXT)
+                    .fontColor(acc.uuid === this.accountUuid ? this.cAccent() : C_TEXT)
                   Text(acc.uuid.substring(0, 8))
                     .fontSize(10)
                     .fontColor(C_MUTED)
@@ -2969,7 +3346,7 @@ struct Index {
                 Button(acc.uuid === this.accountUuid ? this.t('当前', 'Active') : this.t('切换', 'Switch'))
                   .height(28)
                   .fontSize(11)
-                  .backgroundColor(acc.uuid === this.accountUuid ? C_ACCENT_BTN : C_CARD_ALT)
+                  .backgroundColor(acc.uuid === this.accountUuid ? this.cAccentBtn() : this.cCardAlt())
                   .onClick((): void => {
                     this.switchSavedAccount(acc.uuid);
                   })
@@ -2985,7 +3362,7 @@ struct Index {
               .width('100%')
               .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .borderRadius(8)
-              .backgroundColor(C_SIDEBAR)
+              .backgroundColor(this.cSidebar())
             }, (acc: SavedAccountEntry): string => `acc_${acc.uuid}_${this.accountUuid}`)
           }
           .width('100%')
@@ -2994,8 +3371,8 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Graphics & Mobile Performance Presets Card (NO backend override!)
       Column({ space: 10 }) {
@@ -3005,7 +3382,7 @@ struct Index {
             .fontWeight(FontWeight.Medium)
             .fontColor(C_TEXT)
           Blank()
-          this.StatusBadge(this.gfxApiLabel.toUpperCase(), C_ACCENT)
+          this.StatusBadge(this.gfxApiLabel.toUpperCase(), this.cAccent())
         }
         .width('100%')
 
@@ -3032,7 +3409,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.gfxPreset === 'battery' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.gfxPreset === 'battery' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.applyPerfPreset('battery');
             })
@@ -3040,7 +3417,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.gfxPreset === 'balanced' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.gfxPreset === 'balanced' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.applyPerfPreset('balanced');
             })
@@ -3048,7 +3425,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.gfxPreset === 'quality' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.gfxPreset === 'quality' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.applyPerfPreset('quality');
             })
@@ -3058,8 +3435,8 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Touch Controls Card
       Column({ space: 10 }) {
@@ -3074,7 +3451,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.touchScheme === 'crosshair' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.touchScheme === 'crosshair' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.selectTouchScheme('crosshair');
             })
@@ -3082,7 +3459,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.touchScheme === 'tap' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.touchScheme === 'tap' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.selectTouchScheme('tap');
             })
@@ -3094,7 +3471,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.touchScheme === 'dpad_tap' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.touchScheme === 'dpad_tap' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.selectTouchScheme('dpad_tap');
             })
@@ -3102,7 +3479,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.touchScheme === 'dpad_split' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.touchScheme === 'dpad_split' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.selectTouchScheme('dpad_split');
             })
@@ -3113,7 +3490,7 @@ struct Index {
           Text(this.t('左手模式', 'Left-handed')).fontSize(13).fontColor(C_TEXT)
           Blank()
           Toggle({ type: ToggleType.Switch, isOn: this.touchLeftHanded })
-            .selectedColor(C_ACCENT)
+            .selectedColor(this.cAccent())
             .onChange((v: boolean): void => {
               this.touchLeftHanded = v;
               this.saveTouchConfig();
@@ -3125,7 +3502,7 @@ struct Index {
           Text(this.t('动态摇杆', 'Dynamic Joystick')).fontSize(13).fontColor(C_TEXT)
           Blank()
           Toggle({ type: ToggleType.Switch, isOn: this.touchDynamicJoystick })
-            .selectedColor(C_ACCENT)
+            .selectedColor(this.cAccent())
             .onChange((v: boolean): void => {
               this.touchDynamicJoystick = v;
               this.saveTouchConfig();
@@ -3137,7 +3514,7 @@ struct Index {
           Text(this.t('摇杆推满自动疾跑', 'Sprint with Joystick')).fontSize(13).fontColor(C_TEXT)
           Blank()
           Toggle({ type: ToggleType.Switch, isOn: this.touchSprintJoystick })
-            .selectedColor(C_ACCENT)
+            .selectedColor(this.cAccent())
             .onChange((v: boolean): void => {
               this.touchSprintJoystick = v;
               this.saveTouchConfig();
@@ -3153,7 +3530,7 @@ struct Index {
           }
           .width('100%')
           Slider({ value: this.touchButtonScale, min: 0.6, max: 1.6, step: 0.05 })
-            .selectedColor(C_ACCENT)
+            .selectedColor(this.cAccent())
             .onChange((v: number): void => {
               this.touchButtonScale = v;
               this.saveTouchConfig();
@@ -3169,7 +3546,7 @@ struct Index {
           }
           .width('100%')
           Slider({ value: this.touchSensitivity, min: 0.5, max: 2.0, step: 0.05 })
-            .selectedColor(C_ACCENT)
+            .selectedColor(this.cAccent())
             .onChange((v: number): void => {
               this.touchSensitivity = v;
               this.saveTouchConfig();
@@ -3180,8 +3557,8 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Hosted GitHub Wasm Index & Optional Auto-Build Service Card
       Column({ space: 10 }) {
@@ -3204,8 +3581,8 @@ struct Index {
             .fontSize(11)
             .fontColor(C_TEXT)
             .placeholderColor(C_MUTED)
-            .backgroundColor(C_SIDEBAR)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cSidebar())
+            .border({ width: 1, color: this.cBorder() })
             .borderRadius(8)
             .onChange((val: string): void => {
               this.hostedIndexUrlInput = val.trim();
@@ -3213,7 +3590,7 @@ struct Index {
           Button(this.t('保存', 'Save'))
             .height(38)
             .fontSize(12)
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               GameDataStore.writeHostedWasmIndexUrl(this.filesDir, this.hostedIndexUrlInput);
               this.toast(this.t('已保存托管索引地址', 'Saved hosted index URL'));
@@ -3221,7 +3598,7 @@ struct Index {
           Button(this.t('默认', 'Reset'))
             .height(38)
             .fontSize(12)
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               this.hostedIndexUrlInput = GameDataStore.DEFAULT_HOSTED_WASM_INDEX;
               GameDataStore.writeHostedWasmIndexUrl(this.filesDir, '');
@@ -3244,8 +3621,8 @@ struct Index {
             .fontSize(12)
             .fontColor(C_TEXT)
             .placeholderColor(C_MUTED)
-            .backgroundColor(C_SIDEBAR)
-            .border({ width: 1, color: C_BORDER })
+            .backgroundColor(this.cSidebar())
+            .border({ width: 1, color: this.cBorder() })
             .borderRadius(8)
             .onChange((val: string): void => {
               this.wasmBuilderUrlInput = val.trim();
@@ -3253,7 +3630,7 @@ struct Index {
           Button(this.t('保存', 'Save'))
             .height(38)
             .fontSize(12)
-            .backgroundColor(C_CARD_ALT)
+            .backgroundColor(this.cCardAlt())
             .onClick((): void => {
               GameDataStore.writeWasmBuilderUrl(this.filesDir, this.wasmBuilderUrlInput);
               this.toast(this.wasmBuilderUrlInput.length > 0
@@ -3266,8 +3643,91 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
+
+      // Optional CurseForge API Key Card
+      Column({ space: 10 }) {
+        Text(this.t('CurseForge API Key（可选）', 'CurseForge API Key (Optional)'))
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(C_TEXT)
+          .width('100%')
+        Text(this.t(
+          '如需在浏览页搜索 CurseForge 资源包 / 光影 / 数据包，请填入你自己的 API Key，仅保存在本机沙盒。',
+          'Optional user-supplied key for CurseForge resource packs, shaders, and data packs. Stored locally only.'
+        ))
+          .fontSize(11)
+          .fontColor(C_MUTED)
+          .width('100%')
+        Row({ space: 8 }) {
+          TextInput({ text: this.cfApiKeyInput, placeholder: '$2a$10$...' })
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(12)
+            .type(InputType.Password)
+            .fontColor(C_TEXT)
+            .placeholderColor(C_MUTED)
+            .backgroundColor(this.cSidebar())
+            .border({ width: 1, color: this.cBorder() })
+            .borderRadius(8)
+            .onChange((val: string): void => {
+              this.cfApiKeyInput = val.trim();
+            })
+          Button(this.t('保存', 'Save'))
+            .height(38)
+            .fontSize(12)
+            .backgroundColor(this.cCardAlt())
+            .onClick((): void => {
+              GameDataStore.writeCurseForgeKey(this.filesDir, this.cfApiKeyInput);
+              this.toast(this.cfApiKeyInput.length > 0
+                ? this.t('已保存 CurseForge Key', 'Saved CurseForge key')
+                : this.t('已清除 CurseForge Key', 'Cleared CurseForge key'));
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(16)
+      .borderRadius(14)
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
+
+      // Launcher Theme Picker Card
+      Column({ space: 10 }) {
+        Text(this.t('启动器外观主题', 'Launcher Theme'))
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(C_TEXT)
+          .width('100%')
+        Row({ space: 8 }) {
+          Button(this.t('Horizon 暗紫', 'Horizon'))
+            .layoutWeight(1).height(36).fontSize(12)
+            .backgroundColor(this.themeId === 'horizon' ? this.cAccentBtn() : this.cCardAlt())
+            .onClick((): void => { this.selectTheme('horizon'); })
+          Button(this.t('OLED 纯黑', 'OLED'))
+            .layoutWeight(1).height(36).fontSize(12)
+            .backgroundColor(this.themeId === 'oled' ? this.cAccentBtn() : this.cCardAlt())
+            .onClick((): void => { this.selectTheme('oled'); })
+        }
+        .width('100%')
+        Row({ space: 8 }) {
+          Button(this.t('Nord 冰蓝', 'Nord'))
+            .layoutWeight(1).height(36).fontSize(12)
+            .backgroundColor(this.themeId === 'nord' ? this.cAccentBtn() : this.cCardAlt())
+            .onClick((): void => { this.selectTheme('nord'); })
+          Button(this.t('Forest 苔绿', 'Forest'))
+            .layoutWeight(1).height(36).fontSize(12)
+            .backgroundColor(this.themeId === 'forest' ? this.cAccentBtn() : this.cCardAlt())
+            .onClick((): void => { this.selectTheme('forest'); })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(16)
+      .borderRadius(14)
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Storage & Cache Cleanup Card
       Column({ space: 10 }) {
@@ -3292,7 +3752,7 @@ struct Index {
         Button(this.t('清理缓存', 'Clear Cache'))
           .height(36)
           .fontSize(12)
-          .backgroundColor(C_CARD_ALT)
+          .backgroundColor(this.cCardAlt())
           .onClick((): void => {
             const freed = GameDataStore.clearCaches(this.filesDir);
             this.refreshLocalData();
@@ -3302,8 +3762,8 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
 
       // Language & About Card
       Column({ space: 10 }) {
@@ -3318,7 +3778,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.lang === 'zh' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.lang === 'zh' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.lang = 'zh';
               GameDataStore.writeLauncherLang(this.filesDir, 'zh');
@@ -3327,7 +3787,7 @@ struct Index {
             .layoutWeight(1)
             .height(36)
             .fontSize(12)
-            .backgroundColor(this.lang === 'en' ? C_ACCENT_BTN : C_CARD_ALT)
+            .backgroundColor(this.lang === 'en' ? this.cAccentBtn() : this.cCardAlt())
             .onClick((): void => {
               this.lang = 'en';
               GameDataStore.writeLauncherLang(this.filesDir, 'en');
@@ -3351,8 +3811,8 @@ struct Index {
       .width('100%')
       .padding(16)
       .borderRadius(14)
-      .backgroundColor(C_CARD)
-      .border({ width: 1, color: C_BORDER })
+      .backgroundColor(this.cCard())
+      .border({ width: 1, color: this.cBorder() })
     }
     .width('100%')
   }
@@ -3459,8 +3919,8 @@ struct Index {
           .width(204)
           .height('100%')
           .padding({ left: Math.max(12, this.safeLeft + 6), right: 12 })
-          .backgroundColor(C_SIDEBAR)
-          .border({ width: { right: 1 }, color: C_BORDER })
+          .backgroundColor(this.cSidebar())
+          .border({ width: { right: 1 }, color: this.cBorder() })
 
           Scroll() {
             Column() {
@@ -3481,7 +3941,7 @@ struct Index {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor(C_BG)
+        .backgroundColor(this.cBg())
       } else {
         // Phone portrait: compact top content + bottom tab bar
         Column() {
@@ -3514,16 +3974,16 @@ struct Index {
             right: 4,
             bottom: Math.max(8, this.safeBottom)
           })
-          .backgroundColor(C_SIDEBAR)
-          .border({ width: { top: 1 }, color: C_BORDER })
+          .backgroundColor(this.cSidebar())
+          .border({ width: { top: 1 }, color: this.cBorder() })
         }
         .width('100%')
         .height('100%')
-        .backgroundColor(C_BG)
+        .backgroundColor(this.cBg())
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(C_BG)
+    .backgroundColor(this.cBg())
   }
 }

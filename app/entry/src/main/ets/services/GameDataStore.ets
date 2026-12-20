@@ -208,6 +208,42 @@ function copyRecursive(src: string, dst: string, skipName: string): void {
   }
 }
 
+function shouldSkipForExport(name: string): boolean {
+  const low = name.toLowerCase();
+  return name === '.horizon-cache' ||
+    name === 'backups' ||
+    name === 'logs' ||
+    name === 'crash-reports' ||
+    name === 'session.lock' ||
+    low.endsWith('.part') ||
+    low.startsWith('msa_') ||
+    low.startsWith('curseforge_api_key');
+}
+
+function copyRecursiveForExport(src: string, dst: string): void {
+  try {
+    if (!fs.accessSync(src)) {
+      return;
+    }
+    const stat = fs.statSync(src);
+    if (stat.isDirectory()) {
+      ensureDir(dst);
+      const entries = fs.listFileSync(src);
+      for (let i = 0; i < entries.length; i++) {
+        const name = entries[i];
+        if (shouldSkipForExport(name)) {
+          continue;
+        }
+        copyRecursiveForExport(`${src}/${name}`, `${dst}/${name}`);
+      }
+      return;
+    }
+    fs.copyFileSync(src, dst);
+  } catch (err) {
+    hilog.error(DOMAIN, TAG, 'copyRecursiveForExport failed (%{public}s): %{public}s', src, JSON.stringify(err));
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes} B`;
@@ -353,6 +389,116 @@ export class GameDataStore {
 
   static writeLauncherLang(filesDir: string, lang: string): void {
     writeTextSafe(`${filesDir}/horizon/launcher_lang.txt`, lang === 'en' ? 'en' : 'zh');
+  }
+
+  static readTheme(filesDir: string): string {
+    const val = readTextSafe(`${filesDir}/horizon/theme.txt`).trim().toLowerCase();
+    if (val === 'oled' || val === 'nord' || val === 'forest') {
+      return val;
+    }
+    return 'horizon';
+  }
+
+  static writeTheme(filesDir: string, themeId: string): boolean {
+    const clean = (themeId === 'oled' || themeId === 'nord' || themeId === 'forest') ? themeId : 'horizon';
+    return writeTextSafe(`${filesDir}/horizon/theme.txt`, clean);
+  }
+
+  static readCurseForgeKey(filesDir: string): string {
+    return readTextSafe(`${filesDir}/horizon/curseforge_api_key.txt`).trim();
+  }
+
+  static writeCurseForgeKey(filesDir: string, key: string): boolean {
+    return writeTextSafe(`${filesDir}/horizon/curseforge_api_key.txt`, key.trim());
+  }
+
+  static copyFilePathToUri(srcPath: string, dstUri: string): boolean {
+    try {
+      const srcFile = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
+      const dstFile = fs.openSync(dstUri, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      const buf = new ArrayBuffer(65536);
+      while (true) {
+        const read = fs.readSync(srcFile.fd, buf);
+        if (read <= 0) {
+          break;
+        }
+        fs.writeSync(dstFile.fd, buf, { length: read });
+      }
+      fs.closeSync(srcFile);
+      fs.closeSync(dstFile);
+      return true;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'copyFilePathToUri failed: %{public}s', JSON.stringify(err));
+      return false;
+    }
+  }
+
+  static async exportActiveInstanceZip(filesDir: string): Promise<string> {
+    const id = GameDataStore.getActiveInstanceId(filesDir);
+    const list = GameDataStore.listInstances(filesDir);
+    let displayName = id;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) {
+        displayName = list[i].name;
+        break;
+      }
+    }
+    const game = GameDataStore.gameDir(filesDir);
+    const d = new Date();
+    const pad = (n: number): string => (n < 10 ? `0${n}` : `${n}`);
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const stageDir = `${filesDir}/cache/inst_export_${Date.now()}`;
+    const exportDir = `${filesDir}/horizon/exports`;
+    ensureDir(stageDir);
+    ensureDir(exportDir);
+    const outZip = `${exportDir}/${id}_${stamp}.zip`;
+    try {
+      const filesToCopy: Array<string> = [
+        'options.txt',
+        'horizon-graphics.txt',
+        'horizon-mods.txt',
+        'horizon.txt',
+        'horizon-touch.json',
+        'servers.dat',
+        'mobile_preset.txt'
+      ];
+      for (let i = 0; i < filesToCopy.length; i++) {
+        const name = filesToCopy[i];
+        const src = `${game}/${name}`;
+        if (fs.accessSync(src)) {
+          fs.copyFileSync(src, `${stageDir}/${name}`);
+        }
+      }
+      const dirsToCopy: Array<string> = [
+        'horizon-mods',
+        'resourcepacks',
+        'shaderpacks',
+        'saves'
+      ];
+      for (let i = 0; i < dirsToCopy.length; i++) {
+        const name = dirsToCopy[i];
+        copyRecursiveForExport(`${game}/${name}`, `${stageDir}/${name}`);
+      }
+      writeTextSafe(
+        `${stageDir}/instance.json`,
+        JSON.stringify({
+          format: 'horizon-ohos-instance-v1',
+          id,
+          name: displayName,
+          gameVersion: '26.3',
+          exportedAt: stamp
+        }, null, 2)
+      );
+      await zlib.compressFile(stageDir, outZip, {
+        level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION
+      });
+      return outZip;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'exportActiveInstanceZip failed: %{public}s', JSON.stringify(err));
+      throw new Error(`导出失败: ${JSON.stringify(err)}`);
+    } finally {
+      removeRecursive(stageDir);
+    }
   }
 
   static ensureDefaultGameLang(filesDir: string): void {

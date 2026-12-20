@@ -308,7 +308,20 @@ D:\horizon-ohos\
     - 设置页按要求移除 `Azure 应用 (Client) ID` 输入框与 `保存` 按钮，改为只读构建期注入，并保留多账号快速切换与添加其他微软账号入口（真机截图 `v4_settings.jpeg`；先前 `media_1797777259875_3daf241b.jpg` 已确认 OAuth/Xbox/XSTS 全链路打通，仅 Mojang `login_with_xbox` 返回 HTTP 403 等待审核）。
     - 官方仓库默认读取 `https://github.com/ks-lm-kf/horizon-ohos/releases/download/wasm-mods-v1/ohos-wasm-index.json`（设置页支持自定义修改与恢复默认），卡片按三色标识状态：绿色（可用）、黄色（待编译）、红色（暂不支持）；原「原生(桌面)」标签改为「源码模组」（真机截图 `v4_store2.jpeg`）。
     - 已上线 `.github/workflows/build-wasm-mods.yml` 与 `tools/build_ohos_wasm_registry.py`，在 GitHub Actions（`ubuntu-latest`）自动编译纯 `mod_api` 模组并发布至 Release `wasm-mods-v1`（已修复 PowerShell 5.1 写入的 UTF-8 BOM 并重新触发）。
+  - **桌面端启动器功能补齐（纯 ArkTS 编译验证通过，待实机回归）**：
+    - **GitHub Release 直连来源（[GitHubModsService.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/GitHubModsService.ets)）**：在「模组 -> 浏览」新增 `GitHub Release` 入口，支持输入 `owner/repo` 或 Release 链接解析 `.hmod` / `.hshader` / `.zip` 附件，限制 `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com` 域名白名单，输出 SHA-256 前缀并原子落盘启用（提示第三方未经官方审核）。
+    - **CurseForge 可选来源（[CurseForgeService.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/CurseForgeService.ets)）**：在「设置」新增可选 `CurseForge API Key` 输入卡（仅保存在本机沙盒 `curseforge_api_key.txt`，源码零硬编码），在「浏览」支持检索与下载资源包 / 光影 / 数据包（`edge.forgecdn.net` / `mediafilez.forgecdn.net` 白名单）。
+    - **实例导出（[GameDataStore.ets](file:///D:/horizon-ohos/app/entry/src/main/ets/services/GameDataStore.ets)）**：在「开始 -> 管理实例」新增「导出当前实例 (.zip)」，收集 `options.txt`、`horizon-graphics.txt`、`horizon-mods.txt`、`horizon.txt`、`horizon-touch.json`、`servers.dat`、`mobile_preset.txt` 以及 `horizon-mods/`、`resourcepacks/`、`shaderpacks/`、`saves/`（自动排除 `.horizon-cache`、`backups`、`logs`、`crash-reports`、`session.lock`、`*.part`、`msa_*` 与 `curseforge_api_key*`），写入 `instance.json` 后压缩并调用 `DocumentViewPicker.save()`（取消则保留在 `horizon/exports/`）。
+    - **启动器外观主题切换**：新增 `Horizon 暗紫`、`OLED 纯黑`、`Nord 冰蓝`、`Forest 苔绿` 4 套主题（后两者参考上游 `launcher/src/themes.rs`），`Index.ets` 已全量改为响应式主题方法读取并持久化至 `theme.txt`。
+    - **构建验证**：`hvigorw assembleHap --no-daemon` 通过，ArkTS 0 错误、0 警告（实机未连接，待次日验证）。
+- **明日待实机验证清单**：
+  - GitHub 托管 `wasm-mods-v1` 索引拉取与绿色「可用·Wasm」模组一键下载即跑（无重签 HAP）。
+  - `浏览 -> GitHub Release` 输入真实仓库解析并安装附件（含 `.hmod` 自动探测清单 `id`）。
+  - `设置 -> CurseForge API Key` 填写自备 Key 后检索安装资源包/光影/数据包。
+  - `开始 -> 管理 -> 导出当前实例 (.zip)` 经 `DocumentViewPicker.save()` 导出并解压核验不含缓存与凭据。
+  - `设置 -> 启动器外观主题` 切换 4 套主题，确认全页面即时刷新且重启后保持。
+  - 真实 `.mrpack` 整合包端到端导入实例；以及待 Mojang 审核通过后复测正版账号 `login_with_xbox` 与官方下载。
 - **仍需外部条件或后续迭代的真实缺口**：
   - 用户 Azure Client ID 尚待 Mojang 审核通过，审核后方可验证 `login_with_xbox` 返回 200 获取正版档案与进服。
-  - 待 GitHub Actions 首批构建完成 `wasm-mods-v1` 后真机实测绿色「可用·Wasm」一键下载即跑；另含 `[[native.mixin]]` 与 Java `.jar` `.class` 字节码暂按要求搁置。
-  - 与 Windows 桌面启动器（`launcher/src`）相比尚未对齐项：CurseForge 源、GitHub 直连模组页、导出实例/模组包（`.hpack` / `.mrpack`）、应用内主题/衣柜（`wardrobe` / `shop`）、`horizon-server` 守护进程与桌面级 `Tailscale` VPN 守护；以及真实 `.mrpack` 导入与 `x86_64` `.so` 同步。
+  - 含 `[[native.mixin]]` 与 Java `.jar` `.class` 字节码暂按要求搁置。
+  - 尚未对齐项：应用内衣柜/商店（`wardrobe` / `shop`）、`horizon-server` 守护进程、桌面级 `Tailscale` VPN 守护与 `x86_64` `.so` 同步。
