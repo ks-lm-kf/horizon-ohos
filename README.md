@@ -60,4 +60,13 @@ Java `.jar` 中的 `.class` 字节码与 Mixin 逻辑需要 JVM 运行时，本�
 
 ## 开源协议
 
-本项目与上游 Horizon 保持一致，采用 `LGPL-3.0-or-later` 协议，全文见 [LICENSE](LICENSE)。
+本仓库按代码来源分区适用不同许可协议：
+
+| 路径 / 模块 | 适用协议 | 说明 |
+| :--- | :--- | :--- |
+| 根目录 [LICENSE](LICENSE)、`port/patches/`、`port/crates/horizon-ohos/`、源自上游 `horizon.svg` 的应用图标与 `horizon_logo` | `LGPL-3.0-or-later` | 与上游 `horizon-rust/horizon` 保持一致；附原版 [LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt)。 |
+| 上游转协议前合并的历史代码 | `MIT` | 保留原版 [LICENSES/MIT.txt](LICENSES/MIT.txt)。 |
+| `port/third_party/winit/` | `Apache-2.0` | 保持上游 `winit` 原许可协议（见目录内 `LICENSE`）。 |
+| `app/`（不含源自上游 `horizon.svg` 的图标/标志与外部二进制）、`tools/`、`scripts/` | `LicenseRef-MITNC-1.0` | 原创 HarmonyOS ArkTS 外壳、C++ 桥接与辅助脚本适用 `MIT + NO CLAUDE License (MITNC-1.0)`，详见 [LICENSES/MITNC-1.0.txt](LICENSES/MITNC-1.0.txt)、[app/LICENSE](app/LICENSE)、[tools/LICENSE](tools/LICENSE)、[scripts/LICENSE](scripts/LICENSE)。 |
+
+说明：`MITNC-1.0` 属于自定义 source-available 协议（非 OSI 认证的开源协议），仅适用于本项目完全独立原创的上述目录，不影响也不限制 `LGPL-3.0-or-later` 或 `Apache-2.0` 部分的权利；依据 LGPL-3.0 第 4 条，使用者仍可自由修改并重编 `libhorizon_ohos.so` 后替换进 HAP 并重新签名。
