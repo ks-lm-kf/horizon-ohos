@@ -142,7 +142,12 @@ def stage_and_build(
         s = line.strip()
         if s.startswith("[") and s.endswith("]"):
             sec = s.strip("[]").strip()
-            skip = sec in ("wasm", "native")
+            skip = (
+                sec == "wasm"
+                or sec.startswith("wasm.")
+                or sec == "native"
+                or sec.startswith("native.")
+            )
             if skip:
                 continue
         if not skip:
@@ -162,8 +167,14 @@ def stage_and_build(
         timeout=300,
     )
     if res.returncode != 0:
-        tail = (res.stderr or res.stdout or "").strip().splitlines()
-        msg = " | ".join(tail[-3:])[:240]
+        combined = (res.stderr or "") + "\n" + (res.stdout or "")
+        lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
+        interesting = [
+            ln for ln in lines
+            if ln.startswith("error[") or (ln.startswith("error:") and "Cargo group build failed" not in ln and "could not compile" not in ln)
+        ]
+        pick = interesting[:2] if interesting else lines[-3:]
+        msg = " | ".join(pick)[:240]
         return False, msg or f"build exited {res.returncode}"
 
     candidates = list(out_dir.glob("*.hmod"))
@@ -183,6 +194,7 @@ def main() -> None:
     parser.add_argument("--prev-index", default="")
     parser.add_argument("--batch-limit", type=int, default=40)
     parser.add_argument("--kind", default="all", choices=["all", "mod", "native-mod"])
+    parser.add_argument("--retry-failed", action="store_true")
     args = parser.parse_args()
 
     upstream = pathlib.Path(args.upstream).resolve()
@@ -244,7 +256,14 @@ def main() -> None:
             prev
             and prev.get("src_sha256") == src_sha
             and prev.get("upstream_commit") == upstream_commit
-            and prev.get("status") in ("ready", "unsupported")
+            and (
+                prev.get("status") in ("ready", "unsupported")
+                or (
+                    not args.retry_failed
+                    and prev.get("status") == "needs_build"
+                    and prev.get("reason") != "queued for next workflow batch"
+                )
+            )
         ):
             entries[pid] = prev
             continue
