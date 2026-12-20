@@ -1,4 +1,5 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 import { zlib } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -56,6 +57,15 @@ export interface InstanceEntry {
   id: string;
   name: string;
   createdMs: number;
+}
+
+export interface BrowserManifestRecord {
+  source: string;
+  project_id: string;
+  version: string;
+  kind: string;
+  file: string;
+  world: string;
 }
 
 export interface GraphicsSummary {
@@ -672,7 +682,7 @@ export class GameDataStore {
     };
   }
 
-  static listWorlds(filesDir: string): Array<WorldEntry> {
+  static listWorlds(filesDir: string, includeSizes: boolean = true): Array<WorldEntry> {
     const saves = `${GameDataStore.gameDir(filesDir)}/saves`;
     const result: Array<WorldEntry> = [];
     try {
@@ -694,7 +704,7 @@ export class GameDataStore {
           result.push({
             folder,
             mtimeMs: st.mtime * 1000,
-            sizeBytes: dirSize(full),
+            sizeBytes: includeSizes ? dirSize(full) : 0,
             hasIcon,
             iconUri: hasIcon ? `file://${iconPath}` : '',
             dataPacks
@@ -1303,6 +1313,20 @@ export class GameDataStore {
     return before;
   }
 
+  static readBrowserManifest(filesDir: string): Array<BrowserManifestRecord> {
+    const path = `${GameDataStore.gameDir(filesDir)}/mod-browser.json`;
+    const raw = readTextSafe(path);
+    if (raw.length === 0) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(raw) as Array<BrowserManifestRecord>;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
   static readLatestLog(filesDir: string, maxLines: number): LogSummary {
     const logDir = `${filesDir}/horizon/logs`;
     const crashDir = `${GameDataStore.gameDir(filesDir)}/crash-reports`;
@@ -1322,17 +1346,34 @@ export class GameDataStore {
     } catch (_err) {
       crashCount = 0;
     }
-    const raw = readTextSafe(`${logDir}/latest.log`);
-    if (raw.length === 0) {
+    const logPath = `${logDir}/latest.log`;
+    try {
+      if (!fs.accessSync(logPath)) {
+        return { text: '', lineCount: 0, crashCount, archiveCount };
+      }
+      const st = fs.statSync(logPath);
+      if (st.size <= 0) {
+        return { text: '', lineCount: 0, crashCount, archiveCount };
+      }
+      const tailBytes = 131072;
+      const offset = st.size > tailBytes ? st.size - tailBytes : 0;
+      const readLen = st.size - offset;
+      const buf = new ArrayBuffer(readLen);
+      const file = fs.openSync(logPath, fs.OpenMode.READ_ONLY);
+      const actual = fs.readSync(file.fd, buf, { offset, length: readLen });
+      fs.closeSync(file);
+      const decoder = util.TextDecoder.create('utf-8');
+      const raw = decoder.decodeToString(new Uint8Array(buf, 0, actual));
+      const lines = raw.replace(/\r/g, '').split('\n');
+      const start = Math.max(0, lines.length - maxLines);
+      return {
+        text: lines.slice(start).join('\n'),
+        lineCount: lines.length,
+        crashCount,
+        archiveCount
+      };
+    } catch (_err) {
       return { text: '', lineCount: 0, crashCount, archiveCount };
     }
-    const lines = raw.replace(/\r/g, '').split('\n');
-    const start = Math.max(0, lines.length - maxLines);
-    return {
-      text: lines.slice(start).join('\n'),
-      lineCount: lines.length,
-      crashCount,
-      archiveCount
-    };
   }
 }

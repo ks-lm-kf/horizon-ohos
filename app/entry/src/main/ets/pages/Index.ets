@@ -1,11 +1,14 @@
 import { common, Want } from '@kit.AbilityKit';
+import { taskpool } from '@kit.ArkTS';
 import { display, uiObserver, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import horizonBridge from 'libhorizon_bridge.so';
 import { AccountStore, SavedAccountEntry } from '../services/AccountStore';
+import { clearCachesTask, computeCacheBytesTask } from '../services/CacheTasks';
 import {
+  BrowserManifestRecord,
   formatBytes,
   formatTime,
   GameDataStore,
@@ -258,6 +261,10 @@ struct Index {
   @State wasmBuilderUrlInput: string = '';
   @State hostedIndexUrlInput: string = '';
   @State cacheSizeBytes: number = 0;
+  @State cacheMeasuring: boolean = false;
+  @State cacheMeasured: boolean = false;
+  @State cacheClearing: boolean = false;
+  @State browserManifest: Array<BrowserManifestRecord> = [];
   @State themeId: string = 'horizon';
   @State instanceExporting: boolean = false;
 
@@ -278,6 +285,7 @@ struct Index {
 
   private pollTimerId: number = -1;
   private imeTimerId: number = -1;
+  private lastSavedProfileJson: string = '';
   private savingSecret: boolean = false;
   private engineEverStarted: boolean = false;
   private imeCommitted: string = '';
@@ -521,7 +529,7 @@ struct Index {
     this.gfxResScale = gfx.resolutionScale;
     this.gfxWorkers = gfx.workers;
 
-    this.worlds = GameDataStore.listWorlds(this.filesDir);
+    this.worlds = GameDataStore.listWorlds(this.filesDir, this.activeTab === 'worlds');
     if (this.browseWorld.length === 0 && this.worlds.length > 0) {
       this.browseWorld = this.worlds[0].folder;
     } else if (this.browseWorld.length > 0 && !this.worlds.some((w: WorldEntry): boolean => w.folder === this.browseWorld)) {
@@ -531,7 +539,10 @@ struct Index {
     this.mods = GameDataStore.listMods(this.filesDir);
     this.resourcePacks = GameDataStore.listResourcePacks(this.filesDir);
     this.shaderPacks = GameDataStore.listShaderPacks(this.filesDir);
-    this.screenshots = GameDataStore.listScreenshots(this.filesDir);
+    this.browserManifest = GameDataStore.readBrowserManifest(this.filesDir);
+    if (this.activeTab === 'packs' && this.packSubTab === 'shots') {
+      this.screenshots = GameDataStore.listScreenshots(this.filesDir);
+    }
     this.instances = GameDataStore.listInstances(this.filesDir);
     this.activeInstanceId = GameDataStore.getActiveInstanceId(this.filesDir);
     this.savedAccounts = AccountStore.listAccounts(this.filesDir);
@@ -540,17 +551,114 @@ struct Index {
     this.friendsRelayInput = GameDataStore.readFriendsRelay(this.filesDir);
     this.wasmBuilderUrlInput = GameDataStore.readWasmBuilderUrl(this.filesDir);
     this.hostedIndexUrlInput = GameDataStore.readHostedWasmIndexUrl(this.filesDir);
-    this.cacheSizeBytes = GameDataStore.measureCacheBytes(this.filesDir);
+    if (this.activeTab === 'settings' && !this.cacheMeasured && !this.cacheMeasuring) {
+      this.refreshCacheSizeAsync();
+    }
     const regMeta: RegistryVerifiedMeta = HorizonRegistryService.readVerifiedMeta(this.filesDir);
     this.regVerified = regMeta.verified;
     this.regEpoch = regMeta.epoch;
     this.regSeq = regMeta.seq;
 
-    const logs: LogSummary = GameDataStore.readLatestLog(this.filesDir, 220);
-    this.logText = logs.text;
-    this.logLineCount = logs.lineCount;
-    this.logCrashCount = logs.crashCount;
-    this.logArchiveCount = logs.archiveCount;
+    if (this.activeTab === 'logs') {
+      const logs: LogSummary = GameDataStore.readLatestLog(this.filesDir, 220);
+      this.logText = logs.text;
+      this.logLineCount = logs.lineCount;
+      this.logCrashCount = logs.crashCount;
+      this.logArchiveCount = logs.archiveCount;
+    }
+  }
+
+  private async refreshCacheSizeAsync(): Promise<void> {
+    if (this.cacheMeasuring || this.filesDir.length === 0) {
+      return;
+    }
+    this.cacheMeasuring = true;
+    try {
+      const gameDir = GameDataStore.gameDir(this.filesDir);
+      const bytes = await taskpool.execute(computeCacheBytesTask, gameDir, this.filesDir) as number;
+      this.cacheSizeBytes = bytes;
+      this.cacheMeasured = true;
+    } catch (_err) {
+      // Keep prior value if background scan fails.
+    } finally {
+      this.cacheMeasuring = false;
+    }
+  }
+
+  private async clearCachesAsync(): Promise<void> {
+    if (this.cacheClearing || this.filesDir.length === 0) {
+      return;
+    }
+    this.cacheClearing = true;
+    try {
+      const gameDir = GameDataStore.gameDir(this.filesDir);
+      const freed = await taskpool.execute(clearCachesTask, gameDir, this.filesDir) as number;
+      this.cacheSizeBytes = 0;
+      this.cacheMeasured = true;
+      this.toast(this.t(`已清理 ${formatBytes(freed)} 缓存`, `Cleared ${formatBytes(freed)}`));
+    } catch (_err) {
+      this.toast(this.t('清理缓存失败', 'Failed clearing cache'));
+    } finally {
+      this.cacheClearing = false;
+    }
+  }
+
+  private isFileInstalledLocally(fileName: string, kind: string): boolean {
+    if (fileName.length === 0) {
+      return false;
+    }
+    if (kind === 'resourcepack') {
+      return this.resourcePacks.some((p: PackEntry): boolean => p.name === fileName);
+    }
+    if (kind === 'shader' || kind === 'shaderpack') {
+      return this.shaderPacks.some((p: PackEntry): boolean => p.name === fileName);
+    }
+    if (kind === 'datapack') {
+      return this.worlds.some((w: WorldEntry): boolean =>
+        (this.browseWorld.length === 0 || w.folder === this.browseWorld) && w.dataPacks.indexOf(fileName) !== -1
+      );
+    }
+    return this.mods.some((m: ModEntry): boolean => m.fileName === fileName);
+  }
+
+  private installedStateForRegistry(proj: RegistryProject): string {
+    for (let i = 0; i < this.browserManifest.length; i++) {
+      const e = this.browserManifest[i];
+      if (e.project_id !== proj.id) {
+        continue;
+      }
+      if (proj.kind === 'datapack' && this.browseWorld.length > 0 && e.world !== this.browseWorld) {
+        continue;
+      }
+      if (this.isFileInstalledLocally(e.file, proj.kind)) {
+        if (e.version.length > 0 && proj.version.length > 0 && e.version !== proj.version) {
+          return 'update';
+        }
+        return 'installed';
+      }
+    }
+    if (this.isFileInstalledLocally(proj.hostedFile, proj.kind) ||
+      this.isFileInstalledLocally(proj.fileName, proj.kind) ||
+      ((proj.kind === 'mod' || proj.kind === 'native-mod') &&
+        this.mods.some((m: ModEntry): boolean => m.modId === proj.id))) {
+      return 'installed';
+    }
+    return 'none';
+  }
+
+  private isModrinthInstalled(projectId: string, kind: string): boolean {
+    for (let i = 0; i < this.browserManifest.length; i++) {
+      const e = this.browserManifest[i];
+      if (e.source === 'modrinth' && e.project_id === projectId) {
+        if (kind === 'datapack' && this.browseWorld.length > 0 && e.world !== this.browseWorld) {
+          continue;
+        }
+        if (this.isFileInstalledLocally(e.file, kind)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private saveTouchConfig(): void {
@@ -771,11 +879,16 @@ struct Index {
           this.accountName = auth.profile.name;
           this.accountUuid = auth.profile.uuid;
           this.ownsJava = auth.profile.owns_java;
-          AccountStore.savePublicProfile(this.filesDir, JSON.stringify(auth.profile));
+          const profileJson = JSON.stringify(auth.profile);
+          if (profileJson !== this.lastSavedProfileJson) {
+            this.lastSavedProfileJson = profileJson;
+            AccountStore.savePublicProfile(this.filesDir, profileJson);
+          }
         } else {
           this.accountName = '';
           this.accountUuid = '';
           this.ownsJava = false;
+          this.lastSavedProfileJson = '';
         }
         if (auth.secret_pending) {
           this.persistPendingSecrets();
@@ -2718,8 +2831,8 @@ struct Index {
 
             Text(this.regVerified
               ? this.t(
-                `Ed25519 签名链已验证（epoch=${this.regEpoch}, seq=${this.regSeq}）。绿色：下载即用（内容/包/预编译 Wasm）；黄色：待托管编译或本地转码；红色：含 Mixin 或原生专属接口暂不支持。`,
-                `Ed25519 verified (epoch=${this.regEpoch}, seq=${this.regSeq}) + SHA-256 check. Content & Wasm .hmod run via Pulley64 interpreter; native .so is desktop-only.`
+                `Ed25519 签名链已验证（epoch=${this.regEpoch}, seq=${this.regSeq}）。绿色：可用；黄色：待编译；红色：暂不支持。托管索引每日自动同步上游更新。提示：Wasm 模组经 Pulley64 字节码解释运行，叠加多个每帧回调模组可能明显降低帧率。`,
+                `Ed25519 verified (epoch=${this.regEpoch}, seq=${this.regSeq}). Hosted index updates daily. Note: Pulley64 interprets Wasm without JIT; stacking per-frame mods can reduce FPS.`
               )
               : this.t(
                 '同步时将调用内置 horizon-release-sign 执行 Ed25519 根钥与 roles 链防回滚校验，并校验索引与安装包 SHA-256。',
@@ -2778,7 +2891,23 @@ struct Index {
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
-                  if (proj.compatStatus === 'ready') {
+                  if (this.installedStateForRegistry(proj) === 'installed') {
+                    Button(this.t('已安装', 'Installed'))
+                      .height(32)
+                      .fontSize(11)
+                      .enabled(false)
+                      .fontColor('#86EFAC')
+                      .backgroundColor('#132B1E')
+                  } else if (this.installedStateForRegistry(proj) === 'update' && proj.compatStatus === 'ready') {
+                    Button(this.regInstallingId === proj.id ? this.t('更新中', '...') : this.t('更新', 'Update'))
+                      .height(32)
+                      .fontSize(11)
+                      .enabled(this.regInstallingId.length === 0)
+                      .backgroundColor('#2563EB')
+                      .onClick((): void => {
+                        this.installRegistryProject(proj);
+                      })
+                  } else if (proj.compatStatus === 'ready') {
                     Button(this.regInstallingId === proj.id ? this.t('下载中', '...') : this.t('安装', 'Get'))
                       .height(32)
                       .fontSize(11)
@@ -2819,7 +2948,7 @@ struct Index {
                 .borderRadius(12)
                 .backgroundColor(this.cCard())
                 .border({ width: 1, color: this.cBorder() })
-              }, (proj: RegistryProject): string => `reg_${proj.id}_${proj.version}`)
+              }, (proj: RegistryProject): string => `reg_${proj.id}_${proj.version}_${this.installedStateForRegistry(proj)}_${this.regInstallingId === proj.id}`)
             }
           } else if (this.browseSource === 'modrinth') {
           Row({ space: 8 }) {
@@ -2885,21 +3014,30 @@ struct Index {
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
-                Button(this.browseInstallingId === hit.projectId ? this.t('校验中', '...') : this.t('安装', 'Get'))
-                  .height(32)
-                  .fontSize(11)
-                  .enabled(this.browseInstallingId.length === 0)
-                  .backgroundColor(this.cAccentBtn())
-                  .onClick((): void => {
-                    this.installModrinthHit(hit);
-                  })
+                if (this.isModrinthInstalled(hit.projectId, this.browseKind)) {
+                  Button(this.t('已安装', 'Installed'))
+                    .height(32)
+                    .fontSize(11)
+                    .enabled(false)
+                    .fontColor('#86EFAC')
+                    .backgroundColor('#132B1E')
+                } else {
+                  Button(this.browseInstallingId === hit.projectId ? this.t('校验中', '...') : this.t('安装', 'Get'))
+                    .height(32)
+                    .fontSize(11)
+                    .enabled(this.browseInstallingId.length === 0)
+                    .backgroundColor(this.cAccentBtn())
+                    .onClick((): void => {
+                      this.installModrinthHit(hit);
+                    })
+                }
               }
               .width('100%')
               .padding(12)
               .borderRadius(12)
               .backgroundColor(this.cCard())
               .border({ width: 1, color: this.cBorder() })
-            }, (hit: ModrinthHit): string => `${hit.projectId}_${this.browseKind}`)
+            }, (hit: ModrinthHit): string => `${hit.projectId}_${this.browseKind}_${this.isModrinthInstalled(hit.projectId, this.browseKind)}_${this.browseInstallingId === hit.projectId}`)
           }
           } else if (this.browseSource === 'github') {
             Text(this.t(
@@ -2927,21 +3065,30 @@ struct Index {
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
-                  Button(this.ghInstallingName === asset.name ? this.t('下载中', '...') : this.t('安装', 'Get'))
-                    .height(32)
-                    .fontSize(11)
-                    .enabled(this.ghInstallingName.length === 0)
-                    .backgroundColor(this.cAccentBtn())
-                    .onClick((): void => {
-                      this.installGitHubAsset(asset);
-                    })
+                  if (this.isFileInstalledLocally(asset.name, asset.kind)) {
+                    Button(this.t('已安装', 'Installed'))
+                      .height(32)
+                      .fontSize(11)
+                      .enabled(false)
+                      .fontColor('#86EFAC')
+                      .backgroundColor('#132B1E')
+                  } else {
+                    Button(this.ghInstallingName === asset.name ? this.t('下载中', '...') : this.t('安装', 'Get'))
+                      .height(32)
+                      .fontSize(11)
+                      .enabled(this.ghInstallingName.length === 0)
+                      .backgroundColor(this.cAccentBtn())
+                      .onClick((): void => {
+                        this.installGitHubAsset(asset);
+                      })
+                  }
                 }
                 .width('100%')
                 .padding(12)
                 .borderRadius(12)
                 .backgroundColor(this.cCard())
                 .border({ width: 1, color: this.cBorder() })
-              }, (asset: GitHubReleaseAsset): string => `${asset.repoSlug}_${asset.tagName}_${asset.name}`)
+              }, (asset: GitHubReleaseAsset): string => `${asset.repoSlug}_${asset.tagName}_${asset.name}_${this.isFileInstalledLocally(asset.name, asset.kind)}`)
             }
           } else if (this.browseSource === 'curseforge') {
             Row({ space: 6 }) {
@@ -2994,21 +3141,30 @@ struct Index {
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
-                  Button(this.cfInstallingId === hit.id ? this.t('下载中', '...') : this.t('安装', 'Get'))
-                    .height(32)
-                    .fontSize(11)
-                    .enabled(this.cfInstallingId === 0)
-                    .backgroundColor(this.cAccentBtn())
-                    .onClick((): void => {
-                      this.installCurseForgeHit(hit);
-                    })
+                  if (this.isFileInstalledLocally(hit.fileName, hit.kind)) {
+                    Button(this.t('已安装', 'Installed'))
+                      .height(32)
+                      .fontSize(11)
+                      .enabled(false)
+                      .fontColor('#86EFAC')
+                      .backgroundColor('#132B1E')
+                  } else {
+                    Button(this.cfInstallingId === hit.id ? this.t('下载中', '...') : this.t('安装', 'Get'))
+                      .height(32)
+                      .fontSize(11)
+                      .enabled(this.cfInstallingId === 0)
+                      .backgroundColor(this.cAccentBtn())
+                      .onClick((): void => {
+                        this.installCurseForgeHit(hit);
+                      })
+                  }
                 }
                 .width('100%')
                 .padding(12)
                 .borderRadius(12)
                 .backgroundColor(this.cCard())
                 .border({ width: 1, color: this.cBorder() })
-              }, (hit: CurseForgeHit): string => `cf_${hit.id}_${hit.kind}`)
+              }, (hit: CurseForgeHit): string => `cf_${hit.id}_${hit.kind}_${this.isFileInstalledLocally(hit.fileName, hit.kind)}`)
             }
           }
         }
@@ -3737,27 +3893,41 @@ struct Index {
             .fontWeight(FontWeight.Medium)
             .fontColor(C_TEXT)
           Blank()
-          Text(formatBytes(this.cacheSizeBytes))
+          Text(this.cacheMeasuring
+            ? this.t('计算中...', 'Measuring...')
+            : (this.cacheMeasured ? formatBytes(this.cacheSizeBytes) : this.t('未统计', 'Tap refresh')))
             .fontSize(12)
             .fontColor(C_MUTED)
         }
         .width('100%')
         Text(this.t(
-          '清理 .horizon-cache 覆盖层与历史归档日志，不影响 26.3 资源、存档世界、模组与设置。',
-          'Clears .horizon-cache overlays and archived logs without touching resources, worlds, mods, or settings.'
+          '清理 .horizon-cache 覆盖层与历史归档日志（后台线程执行，不卡界面），不影响 26.3 资源、存档世界、模组与设置。',
+          'Clears .horizon-cache overlays and archived logs asynchronously without touching resources, worlds, mods, or settings.'
         ))
           .fontSize(11)
           .fontColor(C_MUTED)
           .width('100%')
-        Button(this.t('清理缓存', 'Clear Cache'))
-          .height(36)
-          .fontSize(12)
-          .backgroundColor(this.cCardAlt())
-          .onClick((): void => {
-            const freed = GameDataStore.clearCaches(this.filesDir);
-            this.refreshLocalData();
-            this.toast(this.t(`已清理 ${formatBytes(freed)} 缓存`, `Cleared ${formatBytes(freed)}`));
-          })
+        Row({ space: 8 }) {
+          Button(this.cacheMeasuring ? this.t('计算中...', '...') : this.t('刷新大小', 'Measure'))
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(12)
+            .enabled(!this.cacheMeasuring && !this.cacheClearing)
+            .backgroundColor(this.cCardAlt())
+            .onClick((): void => {
+              this.refreshCacheSizeAsync();
+            })
+          Button(this.cacheClearing ? this.t('清理中...', 'Clearing...') : this.t('清理缓存', 'Clear Cache'))
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(12)
+            .enabled(!this.cacheClearing)
+            .backgroundColor(this.cCardAlt())
+            .onClick((): void => {
+              this.clearCachesAsync();
+            })
+        }
+        .width('100%')
       }
       .width('100%')
       .padding(16)
