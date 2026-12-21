@@ -521,6 +521,7 @@ struct Index {
     this.touchButtonScale = tc.buttonScale;
     this.touchSensitivity = tc.sensitivity;
 
+    GameDataStore.migratePerfPresetIfNeeded(this.filesDir);
     const gfx: GraphicsSummary = GameDataStore.readGraphicsSummary(this.filesDir);
     this.gfxPreset = gfx.preset;
     this.gfxApiLabel = gfx.api;

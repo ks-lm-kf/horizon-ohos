@@ -351,13 +351,14 @@ export class GameDataStore {
     // Write starter mobile balanced configs matching Rust OHOS first-run defaults.
     writeTextSafe(
       `${dir}/horizon-graphics.txt`,
-      'preset:custom\nlodDistance:48\nfarDetail:reduced\ncaveCulling:true\nentityCulling:async\nparticleCulling:async\nresolutionScale:85\nworkers:4\ntargetFps:60\nfxaa:false\ntaa:false\nhdr:false\nbatteryMode:false\nmsaa4x:false\ngpuCulling:auto\ngraphicsApi:vulkan\n'
+      'preset:custom\nlodDistance:48\nfarDetail:reduced\ncaveCulling:true\nentityCulling:async\nparticleCulling:async\nleafCulling:hidden\nblockEntityCache:true\nbatchTranslucent:true\nresolutionScale:75\ndynamicResolution:true\nworkers:4\npresentMode:mailbox\ntargetFps:90\nfxaa:false\ntaa:false\nhdr:false\nbatteryMode:false\nmsaa4x:false\ngpuCulling:off\ngraphicsApi:vulkan\n'
     );
     writeTextSafe(
       `${dir}/options.txt`,
-      'lang:zh_cn\nrenderDistance:12\nsimulationDistance:8\nbiomeBlendRadius:1\nentityDistanceScaling:1.0\nmaxFps:60\nresourcePacks:["vanilla"]\n'
+      'lang:zh_cn\nrenderDistance:12\nsimulationDistance:8\nbiomeBlendRadius:1\nentityDistanceScaling:1.0\nmaxFps:90\nresourcePacks:["vanilla"]\n'
     );
     writeTextSafe(`${dir}/mobile_preset.txt`, 'balanced');
+    writeTextSafe(`${dir}/mobile_preset_rev.txt`, '2');
 
     const created: InstanceEntry = {
       id: candidate,
@@ -618,9 +619,18 @@ export class GameDataStore {
       gfx.set('hdr', 'false');
       gfx.set('lodDistance', '24');
       gfx.set('farDetail', 'reduced');
+      gfx.set('caveCulling', 'true');
+      gfx.set('entityCulling', 'async');
+      gfx.set('particleCulling', 'async');
+      gfx.set('leafCulling', 'solid_aggressive');
+      gfx.set('opaqueIce', 'true');
+      gfx.set('blockEntityCache', 'true');
+      gfx.set('batchTranslucent', 'true');
+      gfx.set('gpuCulling', 'off');
       gfx.set('fxaa', 'false');
       gfx.set('taa', 'false');
-      gfx.set('resolutionScale', '75');
+      gfx.set('resolutionScale', '65');
+      gfx.set('dynamicResolution', 'true');
       gfx.set('workers', '3');
       gfx.set('presentMode', 'mailbox');
       gfx.set('targetFps', '60');
@@ -633,8 +643,15 @@ export class GameDataStore {
     } else if (preset === 'quality') {
       gfx.set('hdr', 'true');
       gfx.set('lodDistance', '128');
+      gfx.set('caveCulling', 'true');
+      gfx.set('entityCulling', 'async');
+      gfx.set('particleCulling', 'async');
+      gfx.set('leafCulling', 'hidden');
+      gfx.set('blockEntityCache', 'true');
+      gfx.set('batchTranslucent', 'true');
       gfx.set('fxaa', 'true');
       gfx.set('resolutionScale', '100');
+      gfx.set('dynamicResolution', 'false');
       gfx.set('workers', '6');
       gfx.set('presentMode', 'mailbox');
       gfx.set('targetFps', '120');
@@ -644,13 +661,23 @@ export class GameDataStore {
       opt.set('entityDistanceScaling', '1.25');
       opt.set('biomeBlendRadius', '2');
     } else {
-      // balanced: avoid FIFO 60->30 lock cliff and stop hdr:auto polling
+      // balanced: avoid FIFO 60->30 lock cliff, Maleoon GPU culling trial hitch,
+      // and heavy cutout leaf overdraw while keeping dynamic resolution ready for 90 fps.
       gfx.set('hdr', 'false');
       gfx.set('lodDistance', '48');
       gfx.set('farDetail', 'reduced');
+      gfx.set('caveCulling', 'true');
+      gfx.set('entityCulling', 'async');
+      gfx.set('particleCulling', 'async');
+      gfx.set('leafCulling', 'hidden');
+      gfx.set('opaqueIce', 'false');
+      gfx.set('blockEntityCache', 'true');
+      gfx.set('batchTranslucent', 'true');
+      gfx.set('gpuCulling', 'off');
       gfx.set('fxaa', 'false');
       gfx.set('taa', 'false');
-      gfx.set('resolutionScale', '85');
+      gfx.set('resolutionScale', '75');
+      gfx.set('dynamicResolution', 'true');
       gfx.set('workers', '4');
       gfx.set('presentMode', 'mailbox');
       gfx.set('targetFps', '90');
@@ -664,10 +691,25 @@ export class GameDataStore {
     const ok1 = writeKvUpdates(`${game}/horizon-graphics.txt`, gfx);
     const ok2 = writeKvUpdates(`${game}/options.txt`, opt);
     writeTextSafe(`${game}/mobile_preset.txt`, preset);
+    writeTextSafe(`${game}/mobile_preset_rev.txt`, '2');
     if (GameDataStore.getActiveInstanceId(filesDir) === 'default') {
       writeTextSafe(`${filesDir}/horizon/mobile_preset.txt`, preset);
     }
     return ok1 && ok2;
+  }
+
+  static migratePerfPresetIfNeeded(filesDir: string): void {
+    const game = GameDataStore.gameDir(filesDir);
+    const revPath = `${game}/mobile_preset_rev.txt`;
+    if (readTextSafe(revPath).trim() === '2') {
+      return;
+    }
+    const preset = GameDataStore.readPerfPreset(filesDir);
+    if (preset === 'battery' || preset === 'balanced' || preset === 'quality') {
+      GameDataStore.applyPerfPreset(filesDir, preset);
+    } else {
+      writeTextSafe(revPath, '2');
+    }
   }
 
   static readGraphicsSummary(filesDir: string): GraphicsSummary {
