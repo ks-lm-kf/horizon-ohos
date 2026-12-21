@@ -575,11 +575,11 @@ export class GameDataStore {
     if (cfg.scheme === 'tap') {
       obj['mode'] = 'tap';
       obj['split_controls'] = false;
-      obj['contextual_interact'] = true;
+      obj['contextual_interact'] = false;
     } else if (cfg.scheme === 'dpad_tap') {
       obj['mode'] = 'dpad';
       obj['split_controls'] = false;
-      obj['contextual_interact'] = true;
+      obj['contextual_interact'] = false;
     } else if (cfg.scheme === 'dpad_split') {
       obj['mode'] = 'dpad';
       obj['split_controls'] = true;

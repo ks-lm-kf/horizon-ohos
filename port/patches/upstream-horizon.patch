@@ -439,6 +439,88 @@ index f23778f..acb9818 100644
  fn reported(l: horizon_hdr::wayland::Luminances) -> crate::graphics::Reported {
      let peak = (l.target_max * 203.0 / l.reference.max(1.0)).round() as u32;
      log_display(format!(
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 5b482b1..9f77010 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -230,17 +230,32 @@ impl TouchControls {
+         let visibility = self.settings.button_visibility[c as usize];
+         if c == Control::Shield
+             && (!self.shield_available
++                || (!self.crosshair() && visibility == layout::FOLLOW_SCHEME)
+                 || (self.force_crosshair
+                     && visibility == layout::FOLLOW_SCHEME
+                     && self.settings.button_visibility[Control::Use as usize]
+                         == layout::FOLLOW_SCHEME))
+         {
+             // A forced crosshair brings back the use button, which raises the shield too.
++            // In tap schemes holding the screen raises the shield directly, so no extra button.
+             return false;
+         }
+         if self.auxiliary_only && !Self::auxiliary_control(c) {
+             return false;
+         }
++        if !self.crosshair() && visibility == layout::FOLLOW_SCHEME {
++            if matches!(c, Control::Debug | Control::Perspective | Control::Settings) {
++                return false;
++            }
++            if self.settings.mode == Mode::Tap
++                && c == Control::Sneak
++                && !self.vertical_movement
++                && !self.swimming
++                && !self.mounted
++            {
++                return false;
++            }
++        }
+         if self.force_crosshair
+             && matches!(c, Control::Attack | Control::Use)
+             && visibility == layout::FOLLOW_SCHEME
+diff --git a/crates/horizon-client-render/src/touch/layout.rs b/crates/horizon-client-render/src/touch/layout.rs
+index 3b3c6ef..2b3df1b 100644
+--- a/crates/horizon-client-render/src/touch/layout.rs
++++ b/crates/horizon-client-render/src/touch/layout.rs
+@@ -218,9 +218,40 @@ impl Default for Settings {
+             Placement::new(0.92, 0.36, 0.12),   // Shield
+         ];
+         let mut layouts = [row; 3];
++        // Bedrock-style tap layout keeps only Jump, Sprint, Inventory (...), and subtle top Chat/Pause.
++        layouts[Mode::Tap.index()][Control::Sprint as usize] = Placement {
++            center: [0.79, 0.78],
++            size: 0.115,
++            opacity: 0.55,
++        };
++        layouts[Mode::Tap.index()][Control::Jump as usize] = Placement {
++            center: [0.91, 0.78],
++            size: 0.155,
++            opacity: 0.55,
++        };
++        layouts[Mode::Tap.index()][Control::Chat as usize] = Placement {
++            center: [0.47, 0.055],
++            size: 0.068,
++            opacity: 0.45,
++        };
++        layouts[Mode::Tap.index()][Control::Pause as usize] = Placement {
++            center: [0.53, 0.055],
++            size: 0.068,
++            opacity: 0.45,
++        };
+         // The D-pad sits where the joystick does; sneak becomes its centre.
+         layouts[Mode::Dpad.index()][Control::Sneak as usize] = Placement::new(0.13, 0.76, 0.10);
+         layouts[Mode::Dpad.index()][Control::Jump as usize] = Placement::new(0.90, 0.78, 0.14);
++        layouts[Mode::Dpad.index()][Control::Chat as usize] = Placement {
++            center: [0.47, 0.055],
++            size: 0.068,
++            opacity: 0.45,
++        };
++        layouts[Mode::Dpad.index()][Control::Pause as usize] = Placement {
++            center: [0.53, 0.055],
++            size: 0.068,
++            opacity: 0.45,
++        };
+         Self {
+             mode: Mode::Crosshair,
+             split_controls: false,
 diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
 index 9297c66..1703897 100644
 --- a/crates/horizon-client/Cargo.toml
@@ -488,7 +570,7 @@ index 65c3ddd..4783edd 100644
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index e3cc1d4..dcbb007 100644
+index e3cc1d4..bdbb819 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1707,6 +1707,11 @@ struct Game<'a> {
@@ -551,7 +633,7 @@ index e3cc1d4..dcbb007 100644
          // A mod hiding the reload overlay drew over this frame in
          // `reload_overlay`; its vertices ride on top of the HUD and screen.
          if let Some(mut draw) = self.reload_overlay_draw.take() {
-@@ -9799,7 +9836,292 @@ impl Game<'_> {
+@@ -9799,7 +9836,293 @@ impl Game<'_> {
      /// shortcut, a special case) never reaches a controller. If a player could want it on one, give
      /// it a handler both can call and a `gamepad::Route` (screenshot and fullscreen do this). A
      /// screen's own raw keys, text and mods' key hooks stay raw on purpose.
@@ -589,8 +671,7 @@ index e3cc1d4..dcbb007 100644
 +            let (mode, split, label) = schemes[(cur + 1) % schemes.len()];
 +            self.touch_controls.settings.mode = mode;
 +            self.touch_controls.settings.split_controls = split;
-+            self.touch_controls.settings.contextual_interact =
-+                mode == Mode::Tap || (mode == Mode::Dpad && !split);
++            self.touch_controls.settings.contextual_interact = false;
 +            self.touch_controls.settings.dynamic_joystick = mode == Mode::Tap;
 +            self.touch_controls.settings.sanitize();
 +            self.touch_settings = self.touch_controls.settings.clone();
@@ -605,7 +686,7 @@ index e3cc1d4..dcbb007 100644
 +                == horizon_client_render::touch::Mode::Dpad
 +                && !self.touch_controls.settings.split_controls);
 +            if off_center
-+                && let Some(p) = self.touch_controls.aim.or(tap_point)
++                && let Some(p) = tap_point.or(self.touch_controls.aim)
 +            {
 +                self.touch_tap_aim = Some(p);
 +                self.tick_hit.set(None);
@@ -618,10 +699,12 @@ index e3cc1d4..dcbb007 100644
 +            } else {
 +                is_use
 +            };
++            // Route through mouse_mapping_click so both local games and integrated/remote
++            // servers (self.remote.is_some()) receive the tap as a real right/left click.
 +            if do_use {
-+                self.use_clicks.press();
++                self.mouse_mapping_click(MouseButton::Right);
 +            } else {
-+                self.attack_clicks.press();
++                self.mouse_mapping_click(MouseButton::Left);
 +            }
 +        }
 +        for (token, down) in self.touch_controls.key_events() {
@@ -844,7 +927,7 @@ index e3cc1d4..dcbb007 100644
          let pressed = match &event {
              WindowEvent::KeyboardInput { event, .. } => {
                  event.state == ElementState::Pressed && !event.repeat
-@@ -9816,6 +10138,8 @@ impl Game<'_> {
+@@ -9816,6 +10139,8 @@ impl Game<'_> {
              self.physical_buttons.clear();
              self.raw_physical_buttons.clear();
              self.drag_button = None;
@@ -853,7 +936,7 @@ index e3cc1d4..dcbb007 100644
          }
          if let WindowEvent::ModifiersChanged(m) = &event {
              self.update_modifiers(m.state());
-@@ -11975,6 +12299,16 @@ impl<'a> Game<'a> {
+@@ -11975,6 +12300,21 @@ impl<'a> Game<'a> {
              touch_settings: horizon_client_render::touch::Settings::load(
                  &Self::touch_settings_path(),
              ),
@@ -862,6 +945,11 @@ index e3cc1d4..dcbb007 100644
 +                tc.settings = horizon_client_render::touch::Settings::load(
 +                    &Self::touch_settings_path(),
 +                );
++                #[cfg(target_env = "ohos")]
++                {
++                    // Legacy saved configs enabled contextual Use popups in Bedrock tap mode.
++                    tc.settings.contextual_interact = false;
++                }
 +                tc
 +            },
 +            touch_active: false,
@@ -991,6 +1079,20 @@ index 1a0ebcf..6650d30 100644
              let _ = horizon_client::screen_draw::paint(batch, &self.gui.atlas, &button);
          }
          self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
+diff --git a/crates/horizon-client/src/game/interface/hud.rs b/crates/horizon-client/src/game/interface/hud.rs
+index 8c2cbbc..2135f84 100644
+--- a/crates/horizon-client/src/game/interface/hud.rs
++++ b/crates/horizon-client/src/game/interface/hud.rs
+@@ -333,6 +333,9 @@ impl Game<'_> {
+                 && (!spectator || self.spectator_crosshair())
+                 && !self.debug_crosshair()
+                 && !self.overlay_holds_view()
++                && (!self.touch_active
++                    || self.touch_controls.crosshair()
++                    || self.touch_controls.projectile_crosshair)
+             {
+                 let attack = (indicator == 1).then_some(strength);
+                 let full = attack.is_some_and(|a| {
 diff --git a/crates/horizon-client/src/game/interface/hud_throttle.rs b/crates/horizon-client/src/game/interface/hud_throttle.rs
 index df4526b..f18c64f 100644
 --- a/crates/horizon-client/src/game/interface/hud_throttle.rs
@@ -1184,7 +1286,7 @@ index 94c801e..8f3c5e2 100644
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
 diff --git a/crates/horizon-client/src/mod_content.rs b/crates/horizon-client/src/mod_content.rs
-index f5fda54..dd95e07 100644
+index f5fda54..efa6a3e 100644
 --- a/crates/horizon-client/src/mod_content.rs
 +++ b/crates/horizon-client/src/mod_content.rs
 @@ -3426,11 +3426,11 @@ impl Overlay<'_> {
@@ -1201,7 +1303,7 @@ index f5fda54..dd95e07 100644
  fn link(target: &Path, at: &Path) -> std::io::Result<()> {
      if target.is_dir() {
          // A whole directory in one junction, as unix links it with one symlink.
-@@ -3452,7 +3452,7 @@ fn link(target: &Path, at: &Path) -> std::io::Result<()> {
+@@ -3452,15 +3452,36 @@ fn link(target: &Path, at: &Path) -> std::io::Result<()> {
  /// volume, a filesystem without links, the NTFS limit on links to one file). A link shares the base file's data,
  /// which is safe because the overlay is only ever replaced name by name (`Overlay::write` removes the name before it
  /// writes), never written in place. A symlink is copied through, as before: linked, it would stay a symlink.
@@ -1210,6 +1312,37 @@ index f5fda54..dd95e07 100644
  fn link_file(
      target: &Path,
      at: &Path,
+     hard_link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+ ) -> std::io::Result<()> {
++    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++    static LINKS_OK: AtomicUsize = AtomicUsize::new(0);
++    static COPIES: AtomicUsize = AtomicUsize::new(0);
++    static LOGGED_ERR: AtomicBool = AtomicBool::new(false);
+     let symlink = fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink());
+-    if !symlink && hard_link(target, at).is_ok() {
+-        return Ok(());
++    if !symlink {
++        match hard_link(target, at) {
++            Ok(()) => {
++                let n = LINKS_OK.fetch_add(1, Ordering::Relaxed) + 1;
++                if n == 1 || n.is_multiple_of(5000) {
++                    log::info!("mod_content link_file: hard_links_ok={n} copies={}", COPIES.load(Ordering::Relaxed));
++                }
++                return Ok(());
++            }
++            Err(e) => {
++                if !LOGGED_ERR.swap(true, Ordering::Relaxed) {
++                    log::warn!("mod_content link_file: hard_link failed ({e}) target={} at={}", target.display(), at.display());
++                }
++            }
++        }
++    }
++    let c = COPIES.fetch_add(1, Ordering::Relaxed) + 1;
++    if c == 1 || c.is_multiple_of(1000) {
++        log::info!("mod_content link_file: hard_links_ok={} copies={c}", LINKS_OK.load(Ordering::Relaxed));
+     }
+     fs::copy(target, at).map(|_| ())
+ }
 diff --git a/crates/horizon-client/src/mod_content/root_lifetime.rs b/crates/horizon-client/src/mod_content/root_lifetime.rs
 index 3d728a3..5571c28 100644
 --- a/crates/horizon-client/src/mod_content/root_lifetime.rs
