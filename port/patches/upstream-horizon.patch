@@ -570,7 +570,7 @@ index 65c3ddd..4783edd 100644
  /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
  /// start is how we ensure none of a refused mod's rows run.
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index e3cc1d4..bdbb819 100644
+index e3cc1d4..fc05610 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -1707,6 +1707,11 @@ struct Game<'a> {
@@ -633,7 +633,7 @@ index e3cc1d4..bdbb819 100644
          // A mod hiding the reload overlay drew over this frame in
          // `reload_overlay`; its vertices ride on top of the HUD and screen.
          if let Some(mut draw) = self.reload_overlay_draw.take() {
-@@ -9799,7 +9836,293 @@ impl Game<'_> {
+@@ -9799,7 +9836,340 @@ impl Game<'_> {
      /// shortcut, a special case) never reaches a controller. If a player could want it on one, give
      /// it a handler both can call and a `gamepad::Route` (screenshot and fullscreen do this). A
      /// screen's own raw keys, text and mods' key hooks stay raw on purpose.
@@ -644,6 +644,70 @@ index e3cc1d4..bdbb819 100644
 +            && self.player.is_some()
 +            && !self.ui.hide_gui
 +            && !self.loading_overlay_preview_active()
++    }
++
++    fn touch_scheme_button_label(&self) -> String {
++        use horizon_client_render::touch::Mode;
++        let zh = self.settings.language.starts_with("zh");
++        let name = match (
++            self.touch_controls.settings.mode,
++            self.touch_controls.settings.split_controls,
++        ) {
++            (Mode::Crosshair, _) => {
++                if zh {
++                    "摇杆准星"
++                } else {
++                    "Joystick & crosshair"
++                }
++            }
++            (Mode::Tap, _) => {
++                if zh {
++                    "基岩点按"
++                } else {
++                    "Bedrock tap"
++                }
++            }
++            (Mode::Dpad, false) => {
++                if zh {
++                    "十字键点按"
++                } else {
++                    "D-Pad tap"
++                }
++            }
++            (Mode::Dpad, true) => {
++                if zh {
++                    "十字键准星"
++                } else {
++                    "D-Pad crosshair"
++                }
++            }
++        };
++        if zh {
++            format!("触控模式: {name}")
++        } else {
++            format!("Touch Mode: {name}")
++        }
++    }
++
++    fn cycle_touch_scheme(&mut self) {
++        use horizon_client_render::touch::Mode;
++        let schemes = Mode::SCHEMES;
++        let cur = schemes
++            .iter()
++            .position(|(m, split, _)| {
++                *m == self.touch_controls.settings.mode
++                    && *split == self.touch_controls.settings.split_controls
++            })
++            .unwrap_or(0);
++        let (mode, split, label) = schemes[(cur + 1) % schemes.len()];
++        self.touch_controls.settings.mode = mode;
++        self.touch_controls.settings.split_controls = split;
++        self.touch_controls.settings.contextual_interact = false;
++        self.touch_controls.settings.dynamic_joystick = mode == Mode::Tap;
++        self.touch_controls.settings.sanitize();
++        self.touch_settings = self.touch_controls.settings.clone();
++        let _ = self.touch_controls.settings.save(&Self::touch_settings_path());
++        self.send_overlay_message(horizon_client::text::Text::from(format!("Touch: {label}")));
 +    }
 +
 +    fn drain_touch_actions(&mut self, tap_point: Option<[f32; 2]>) {
@@ -659,24 +723,7 @@ index e3cc1d4..bdbb819 100644
 +            self.cycle_camera();
 +        }
 +        if std::mem::take(&mut self.touch_controls.settings_requested) {
-+            use horizon_client_render::touch::Mode;
-+            let schemes = Mode::SCHEMES;
-+            let cur = schemes
-+                .iter()
-+                .position(|(m, split, _)| {
-+                    *m == self.touch_controls.settings.mode
-+                        && *split == self.touch_controls.settings.split_controls
-+                })
-+                .unwrap_or(0);
-+            let (mode, split, label) = schemes[(cur + 1) % schemes.len()];
-+            self.touch_controls.settings.mode = mode;
-+            self.touch_controls.settings.split_controls = split;
-+            self.touch_controls.settings.contextual_interact = false;
-+            self.touch_controls.settings.dynamic_joystick = mode == Mode::Tap;
-+            self.touch_controls.settings.sanitize();
-+            self.touch_settings = self.touch_controls.settings.clone();
-+            let _ = self.touch_controls.settings.save(&Self::touch_settings_path());
-+            self.send_overlay_message(horizon_client::text::Text::from(format!("Touch: {label}")));
++            self.cycle_touch_scheme();
 +        }
 +        if let Some(is_use) = self.touch_controls.take_tap() {
 +            let off_center = matches!(
@@ -927,7 +974,7 @@ index e3cc1d4..bdbb819 100644
          let pressed = match &event {
              WindowEvent::KeyboardInput { event, .. } => {
                  event.state == ElementState::Pressed && !event.repeat
-@@ -9816,6 +10139,8 @@ impl Game<'_> {
+@@ -9816,6 +10186,8 @@ impl Game<'_> {
              self.physical_buttons.clear();
              self.raw_physical_buttons.clear();
              self.drag_button = None;
@@ -936,7 +983,7 @@ index e3cc1d4..bdbb819 100644
          }
          if let WindowEvent::ModifiersChanged(m) = &event {
              self.update_modifiers(m.state());
-@@ -11975,6 +12300,21 @@ impl<'a> Game<'a> {
+@@ -11975,6 +12347,21 @@ impl<'a> Game<'a> {
              touch_settings: horizon_client_render::touch::Settings::load(
                  &Self::touch_settings_path(),
              ),
@@ -1208,6 +1255,43 @@ index 726b172..ea692bc 100644
          if self.screen == Screen::Playing
              && self.focused
              && self.captured
+diff --git a/crates/horizon-client/src/game/interface/screens.rs b/crates/horizon-client/src/game/interface/screens.rs
+index 659f11c..f21c28d 100644
+--- a/crates/horizon-client/src/game/interface/screens.rs
++++ b/crates/horizon-client/src/game/interface/screens.rs
+@@ -270,6 +270,8 @@ fn pause_icon_focus_ids(
+         .map(icon_id)
+ }
+ const SPLIT_SETTINGS: &str = "horizon.pages.split_settings";
++const TOUCH_SCHEME_ROW: &str = "horizon.touch.mode";
++const TOUCH_SCHEME_BUTTON: u8 = 31;
+ /// The pause menu's first id for the pages crates registered there: id `ADDED_PAGES + i` opens
+ /// registered page `i`.
+ const ADDED_PAGES: u8 = 40;
+@@ -526,6 +528,7 @@ impl Game<'_> {
+             let hover = active && (ui::hovered(cursor, x, y, bw, 20.0) || is_focused);
+             let label = match (id, &additions) {
+                 (14, Some((label, _))) => label.clone(),
++                (TOUCH_SCHEME_BUTTON, _) => Text::literal(self.touch_scheme_button_label()),
+                 _ => Text::translate(key, &[]),
+             };
+             let agent_id = pause_button_agent_id(key, id);
+@@ -648,6 +651,7 @@ impl Game<'_> {
+                 }
+             }
+             30 => self.open_split_settings(),
++            TOUCH_SCHEME_BUTTON => self.cycle_touch_scheme(),
+             id @ ADDED_PAGES.. => {
+                 let page = usize::from(id - ADDED_PAGES);
+                 self.open_options_at(false, horizon_client::options_ui::Page::Added(page));
+@@ -681,6 +685,7 @@ impl Game<'_> {
+         split
+             .then_some((SPLIT_SETTINGS, 30))
+             .into_iter()
++            .chain(self.touch_active.then_some((TOUCH_SCHEME_ROW, TOUCH_SCHEME_BUTTON)))
+             .chain(added)
+     }
+     pub(super) fn pause_click(&mut self) -> Result<()> {
 diff --git a/crates/horizon-client/src/game/items/hand.rs b/crates/horizon-client/src/game/items/hand.rs
 index ad74591..f7187da 100644
 --- a/crates/horizon-client/src/game/items/hand.rs
